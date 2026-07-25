@@ -77,7 +77,7 @@ export function SandboxList({ onOpenTerminal }: SandboxListProps) {
     : '0 TOTAL';
 
   return (
-    <div className="flex flex-1 flex-col p-6 pb-16">
+    <div className="flex flex-1 flex-col p-6 pb-16" data-onboarding-target="sandbox-list">
       <div className="mx-auto w-full max-w-[1160px]">
         {/* Tab bar */}
         <div className="mb-6 inline-flex overflow-hidden rounded-sm border border-ash/22">
@@ -143,14 +143,14 @@ export function SandboxList({ onOpenTerminal }: SandboxListProps) {
                   NO ACTIVE SANDBOXES
                 </div>
                 <h2 className="mt-3.5 mb-2 font-display text-xl font-semibold text-bonewhite">
-                  Nothing running yet
+                  No sandboxes yet
                 </h2>
                 <p className="mx-auto mb-5 max-w-[340px] font-body text-[13.5px] leading-relaxed text-ash">
-                  Spin up an isolated cloud sandbox to run Codex in. It boots clean and
-                  tears down when you destroy it.
+                  A sandbox is an isolated cloud VM with Claude Code installed and your
+                  repo cloned. Create one to get a terminal.
                 </p>
-                <div className="inline-flex items-center gap-2 font-mono text-[11px] tracking-[0.06em] text-beacon">
-                  Start with <span className="text-bonewhite">New sandbox</span> ↗ up top
+                <div className="inline-flex items-center gap-2 font-mono text-[11px] tracking-[0.06em] text-ash">
+                  new sandbox → top bar, upper right
                 </div>
               </div>
             )}

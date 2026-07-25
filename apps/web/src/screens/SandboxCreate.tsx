@@ -169,22 +169,19 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-basalt">
-      {/* Top bar */}
-      <header className="flex h-14 flex-none items-center border-b border-ash/20 bg-console px-6">
-        <button
-          type="button"
-          onClick={onBack}
-          className="font-mono text-xs text-ash transition-colors hover:text-bonewhite"
-        >
-          ← back
-        </button>
-        <span className="ml-4 select-none font-display text-sm font-semibold uppercase tracking-[0.25em] text-bonewhite">
-          New Sandbox
-        </span>
-      </header>
+    <div className="flex flex-1 flex-col px-8 py-7">
+      <div className="flex flex-col gap-5">
+        <div className="flex items-baseline gap-4">
+          <h1 className="m-0 font-display text-[24px] font-semibold text-bonewhite">New sandbox</h1>
+          <button
+            type="button"
+            onClick={onBack}
+            className="font-mono text-[11px] text-ash transition-colors duration-150 hover:text-bonewhite motion-reduce:transition-none"
+          >
+            ← sandboxes
+          </button>
+        </div>
 
-      <main className="flex flex-1 flex-col p-6">
         <form onSubmit={handleSubmit} className="flex w-full max-w-md flex-col gap-6" noValidate>
 
           {/* Name field */}
@@ -208,7 +205,7 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
           </section>
 
           {/* Account picker */}
-          <section className="flex flex-col gap-3">
+          <section className="flex flex-col gap-3" data-onboarding-target="account-picker">
             <span className="font-display text-xs font-semibold uppercase tracking-[0.2em] text-ash">
               Account
             </span>
@@ -357,7 +354,7 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
             <button
               type="submit"
               disabled={submitting}
-              className="rounded bg-beacon px-4 py-2 font-mono text-xs font-medium text-basalt transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="rounded bg-beacon px-4 py-2 font-body text-xs font-medium text-basalt transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {submitting ? 'Creating…' : 'Create sandbox'}
             </button>
@@ -365,14 +362,14 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
               type="button"
               onClick={onBack}
               disabled={submitting}
-              className="font-mono text-xs text-ash transition-colors hover:text-bonewhite disabled:opacity-50"
+              className="font-body text-xs text-ash transition-colors hover:text-bonewhite disabled:opacity-50"
             >
               Cancel
             </button>
           </div>
 
         </form>
-      </main>
+      </div>
     </div>
   );
 }

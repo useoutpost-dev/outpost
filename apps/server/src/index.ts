@@ -21,6 +21,8 @@ import { registerPortRoutes } from './proxy/routes.js';
 import { registerPreviewProxy, type ResolveTarget } from './proxy/proxy.js';
 import { PreviewGrantStore } from './proxy/grants.js';
 import { registerEventRoutes } from './events/routes.js';
+import { registerOnboardingRoutes } from './onboarding/routes.js';
+import { registerSettingsRoutes } from './settings/routes.js';
 
 export interface BuildAppOptions {
   db: Db;
@@ -136,6 +138,8 @@ export function buildApp(opts: BuildAppOptions) {
   registerUsageRoutes(app, { db });
   registerEventRoutes(app, { db });
   registerPortRoutes(app, { db, previewDomain, previewGrants });
+  registerOnboardingRoutes(app, { db });
+  registerSettingsRoutes(app, { allowedIds: parseAllowedIds(process.env) });
 
   // WS route registration must be inside a plugin scope that has @fastify/websocket
   // loaded; register after the plugin above so `{ websocket: true }` is recognized.

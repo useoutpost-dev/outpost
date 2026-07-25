@@ -246,7 +246,11 @@ export function Terminal({ sandboxId, name, onBack }: TerminalProps) {
       </div>
 
       {/* xterm container */}
-      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden p-1" />
+      <div
+        ref={containerRef}
+        data-onboarding-target="terminal"
+        className="min-h-0 flex-1 overflow-hidden p-1"
+      />
 
       {/* Mobile toolbar */}
       <TermToolbar sendBytes={sendBytes} />

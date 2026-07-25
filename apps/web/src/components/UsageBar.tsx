@@ -14,7 +14,7 @@ export function UsageBar({ percent, inputTokens, outputTokens, estCostUsd }: Usa
   const label = percent === null ? 'n/a (estimated)' : `~${percent}% (estimated)`;
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2" data-onboarding-target="usage-bar">
       {/* Track */}
       <div className="h-2 w-full overflow-hidden rounded bg-console">
         <div
