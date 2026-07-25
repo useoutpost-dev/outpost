@@ -354,7 +354,7 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
             <button
               type="submit"
               disabled={submitting}
-              className="rounded bg-beacon px-4 py-2 font-mono text-xs font-medium text-basalt transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="rounded bg-beacon px-4 py-2 font-body text-xs font-medium text-basalt transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {submitting ? 'Creating…' : 'Create sandbox'}
             </button>
@@ -362,7 +362,7 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
               type="button"
               onClick={onBack}
               disabled={submitting}
-              className="font-mono text-xs text-ash transition-colors hover:text-bonewhite disabled:opacity-50"
+              className="font-body text-xs text-ash transition-colors hover:text-bonewhite disabled:opacity-50"
             >
               Cancel
             </button>
