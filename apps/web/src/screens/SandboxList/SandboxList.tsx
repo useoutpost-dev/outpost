@@ -77,7 +77,7 @@ export function SandboxList({ onOpenTerminal }: SandboxListProps) {
     : '0 TOTAL';
 
   return (
-    <div className="flex flex-1 flex-col p-6 pb-16">
+    <div className="flex flex-1 flex-col p-6 pb-16" data-onboarding-target="sandbox-list">
       <div className="mx-auto w-full max-w-[1160px]">
         {/* Tab bar */}
         <div className="mb-6 inline-flex overflow-hidden rounded-sm border border-ash/22">

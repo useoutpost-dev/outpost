@@ -50,6 +50,13 @@
       "when": 1784473531009,
       "tag": "0006_natural_snowbird",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1784931040809,
+      "tag": "0007_mighty_nico_minoru",
+      "breakpoints": true
     }
   ]
 }

@@ -123,3 +123,18 @@ export const ports = sqliteTable(
 
 export type PortRow = typeof ports.$inferSelect;
 export type PortInsert = typeof ports.$inferInsert;
+
+export const userState = sqliteTable('user_state', {
+  // immutable GitHub numeric user ID — same allowlist key used elsewhere
+  githubId: integer('github_id').primaryKey(),
+  // GitHub login kept for display/event payloads only
+  githubLogin: text('github_login').notNull(),
+  // 1–4 spotlight step; enforced in the repo layer (RangeError outside range)
+  onboardingStep: integer('onboarding_step').notNull().default(1),
+  // 0/1 bool — SQLite has no native boolean
+  completed: integer('completed').notNull().default(0),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(() => new Date()),
+});
+
+export type UserStateRow = typeof userState.$inferSelect;
+export type UserStateInsert = typeof userState.$inferInsert;
