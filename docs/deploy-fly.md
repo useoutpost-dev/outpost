@@ -75,15 +75,41 @@ The sandbox image (`packages/sandbox-image/`) is a separate build artifact — n
 a Fly app you deploy, just a container image the server points sandbox machines
 at.
 
+**Build for `linux/amd64` explicitly.** Fly Machines are x86_64. On an Apple
+Silicon Mac a plain `docker build` produces an arm64 image that pushes and
+pulls without complaint, then fails at sandbox boot with `exec format error` —
+the failure surfaces far from its cause, so pass `--platform`:
+
 ```sh
 cd packages/sandbox-image
 docker login ghcr.io
-docker build \
+docker buildx build --platform linux/amd64 \
   -t ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208 \
-  -t ghcr.io/useoutpost-dev/outpost-sandbox:latest .
-docker push ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208
-docker push ghcr.io/useoutpost-dev/outpost-sandbox:latest
+  -t ghcr.io/useoutpost-dev/outpost-sandbox:latest \
+  --push .
 ```
+
+(`buildx --push` is one step; a plain `docker build --platform` followed by
+`docker push` also works.)
+
+Then **make the package public**, or Fly cannot pull it. A private GHCR package
+returns `403` to Fly's anonymous pull, boot still succeeds, and every *sandbox
+create* fails afterwards — again, far from the cause. On GitHub: the package
+page → Package settings → Change visibility → Public. Verify from a shell with
+no credentials:
+
+```sh
+TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:useoutpost-dev/outpost-sandbox:pull" \
+  | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+  -H 'Accept: application/vnd.oci.image.index.v1+json' \
+  https://ghcr.io/v2/useoutpost-dev/outpost-sandbox/manifests/cc-2.1.208
+```
+
+`200` means Fly can pull it. `403` means it is still private or was never
+pushed. To keep it private instead, you must configure registry auth on the
+machine-create call — Outpost does not currently pass registry credentials, so
+public is the supported path today.
 
 If you don't have push access to `useoutpost-dev`'s GHCR namespace, push to your
 own registry/namespace instead and use that image reference for
