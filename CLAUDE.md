@@ -70,6 +70,11 @@ Reject subagent work if any of:
   they were 404ing in prod because the web client always called the `/api` prefix. Do not
   register new server routes outside `/api`, `/auth`, `/health`, `/v1` without updating
   `SERVER_PATH_PREFIXES` in `serve.ts`.
+- Error logging: `setErrorHandler` (`apps/server/src/index.ts`) logs `{code, httpStatus}` plus
+  the non-secret cause fields extracted by `causeMeta()` — `path`, `status`, `kind`, type-checked
+  and prefixed `provider*`. The cause `body` is NEVER logged (a Fly response can echo machine env,
+  which carries base64 credential blobs). Client responses stay body-free via `OutpostError`'s
+  safeMessage. When adding a new error cause, put diagnosable request shape in those three fields.
 - Rate limiting: shared in-process `FixedWindowLimiter`
   (`apps/server/src/rate-limit/limiter.ts`) on `/auth/login`, `POST /api/sandboxes`, and the
   terminal WS upgrade. No external rate-limit dependency — self-host is single-process.

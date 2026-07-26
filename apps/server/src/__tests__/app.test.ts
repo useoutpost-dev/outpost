@@ -89,4 +89,77 @@ describe('server app', () => {
     );
     expect(JSON.stringify(logError.mock.calls)).not.toContain('secret upstream response body');
   });
+
+  it('logs the provider request shape but never the provider response body', async () => {
+    const { app, cookie } = authedApp();
+    const logError = vi.spyOn(app.log, 'error').mockImplementation(() => {});
+    app.get('/fly-4xx', () => {
+      // The exact cause shape fly-client.ts attaches to a non-2xx response.
+      throw new OutpostError('PROVIDER_ERROR', 502, 'sandbox provider request failed', {
+        cause: {
+          path: '/apps/outpost-sandboxes/volumes',
+          status: 404,
+          body: '{"error":"App not found: SECRETAPPNAME"}',
+        },
+      });
+    });
+
+    const res = await app.inject({ method: 'GET', url: '/fly-4xx', headers: { cookie } });
+
+    expect(res.statusCode).toBe(502);
+    expect(logError).toHaveBeenCalledWith(
+      {
+        code: 'PROVIDER_ERROR',
+        httpStatus: 502,
+        providerPath: '/apps/outpost-sandboxes/volumes',
+        providerStatus: 404,
+      },
+      'OutpostError',
+    );
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('SECRETAPPNAME');
+    // The client response stays body-free regardless of what was logged.
+    expect(res.json()).toEqual({
+      error: { code: 'PROVIDER_ERROR', message: 'sandbox provider request failed' },
+    });
+  });
+
+  it('logs the failure kind for a network-level provider failure', async () => {
+    const { app, cookie } = authedApp();
+    const logError = vi.spyOn(app.log, 'error').mockImplementation(() => {});
+    app.get('/fly-network', () => {
+      throw new OutpostError('PROVIDER_UNAVAILABLE', 503, 'sandbox provider request failed', {
+        cause: { path: 'createMachine', kind: 'network', cause: new Error('ECONNREFUSED') },
+      });
+    });
+
+    await app.inject({ method: 'GET', url: '/fly-network', headers: { cookie } });
+
+    expect(logError).toHaveBeenCalledWith(
+      {
+        code: 'PROVIDER_UNAVAILABLE',
+        httpStatus: 503,
+        providerPath: 'createMachine',
+        providerKind: 'network',
+      },
+      'OutpostError',
+    );
+  });
+
+  it('drops non-primitive cause fields rather than logging them', async () => {
+    const { app, cookie } = authedApp();
+    const logError = vi.spyOn(app.log, 'error').mockImplementation(() => {});
+    app.get('/odd-cause', () => {
+      throw new OutpostError('PROVIDER_ERROR', 502, 'provider failed', {
+        cause: { path: { nested: 'SECRETVALUE' }, status: '404' },
+      });
+    });
+
+    await app.inject({ method: 'GET', url: '/odd-cause', headers: { cookie } });
+
+    expect(logError).toHaveBeenCalledWith(
+      { code: 'PROVIDER_ERROR', httpStatus: 502 },
+      'OutpostError',
+    );
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('SECRETVALUE');
+  });
 });

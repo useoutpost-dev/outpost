@@ -99,6 +99,33 @@ export function parseTrustProxy(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OUTPOST_TRUST_PROXY === '1';
 }
 
+/**
+ * Non-secret fields an OutpostError cause may carry, extracted for logging.
+ *
+ * Provider causes are structured objects, e.g. `{ path, status, body }` from
+ * `fly-client.ts` or `{ path, kind, cause }` for a network/parse failure. The
+ * body is the only sensitive part — a Fly response can echo machine env, which
+ * carries base64 credential blobs — so it is dropped here and the request shape
+ * is kept. Without this, every provider failure logs as an indistinguishable
+ * `{ code: 'PROVIDER_ERROR' }` with no way to tell a bad token from a bad
+ * region. Values are type-checked, not just picked, so a hostile or unexpected
+ * cause shape cannot smuggle an object into the log line.
+ */
+export function causeMeta(err: unknown): {
+  providerPath?: string;
+  providerStatus?: number;
+  providerKind?: string;
+} {
+  const cause = (err as { cause?: unknown } | undefined)?.cause;
+  if (typeof cause !== 'object' || cause === null) return {};
+  const { path, status, kind } = cause as Record<string, unknown>;
+  return {
+    ...(typeof path === 'string' ? { providerPath: path } : {}),
+    ...(typeof status === 'number' ? { providerStatus: status } : {}),
+    ...(typeof kind === 'string' ? { providerKind: kind } : {}),
+  };
+}
+
 export function buildApp(opts: BuildAppOptions) {
   const {
     db,
@@ -137,9 +164,14 @@ export function buildApp(opts: BuildAppOptions) {
   app.setErrorHandler((err, _req, reply) => {
     if (OutpostError.is(err)) {
       // Log only allowlisted metadata. Provider causes can contain raw Fly
-      // response bodies and machine environment values, so they stay private.
+      // response bodies and machine environment values, so `body` stays private
+      // — but the request shape (`path`, `status`, `kind`) is not secret and is
+      // the only thing that makes a provider failure diagnosable in production.
       if (err.httpStatus >= 500) {
-        app.log.error({ code: err.code, httpStatus: err.httpStatus }, 'OutpostError');
+        app.log.error(
+          { code: err.code, httpStatus: err.httpStatus, ...causeMeta(err) },
+          'OutpostError',
+        );
       }
       return reply.status(err.httpStatus).send(err.toJSON());
     }
