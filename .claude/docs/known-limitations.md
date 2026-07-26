@@ -129,3 +129,37 @@ give a sandbox escape to the host daemon. Any non-microVM provider MUST add
 `outpost` user from the `docker` group or run rootless dockerd — and must not reuse this
 image unchanged. Note that the smoke-test command in `packages/sandbox-image/README.md:119`
 runs it under `--privileged` for local testing, which is explicitly not a deployment posture.
+
+---
+
+## Rate limiting behind a proxy (Phase 9)
+
+**What:** `OUTPOST_TRUST_PROXY=1` trusts exactly ONE proxy hop when deriving `req.ip` for
+the pre-session rate limiter. It is correct for a standard Fly deploy, where Fly's edge is
+the only proxy in the chain. If an operator puts an additional proxy in front of Fly (a
+CDN, their own nginx), `req.ip` becomes that intermediary's address instead of the real
+client's, and every client behind it shares one rate-limit bucket — the hop count is not
+configurable.
+
+**Why accepted:** Tier 0 self-host deployments are expected to run a plain single-proxy Fly
+setup. Supporting a configurable hop count adds surface area for misconfiguration (trusting
+too many hops re-opens the client-controlled-XFF bypass this same phase fixed) for a
+deployment shape that is not the documented default.
+
+**Also:** the preview proxy's own `PreviewUpgradeLimiter` (`apps/server/src/proxy/proxy.ts:293`)
+is the mirror image of this and is NOT fixed by the hop-count change. It is registered as a
+raw `server.on('upgrade')` handler, so it never enters Fastify's request pipeline and
+`trustProxy` does not apply to it; it keys on `reqRaw.socket.remoteAddress`. Behind Fly's
+edge that is the edge's address for every client, so all preview WS clients likely share one
+120/min bucket. This is a legitimate-traffic availability risk, not a spoofing vector (a raw
+socket peer cannot be forged by a header), and it predates Phase 9. Verified by reading the
+call site 2026-07-26; NOT observed against the live deployment. Left as-is rather than
+folded into the deliverable-7 fix, because making it hop-count-aware means parsing XFF by
+hand outside Fastify — the exact thing `ipKey`'s contract says never to do — and Tier 0 is
+single-user, so one shared bucket at 120/min is not currently reachable.
+
+**Mitigation:** The rate limits are set far above human/browser rates, so a shared bucket
+from an extra proxy hop is unlikely to trip in practice. Operators running a multi-proxy
+chain in front of Fly should file an issue describing their topology rather than raising
+`OUTPOST_TRUST_PROXY` past `1` — a higher trust count without a matching real hop count
+re-introduces the spoofing bypass this phase closed.

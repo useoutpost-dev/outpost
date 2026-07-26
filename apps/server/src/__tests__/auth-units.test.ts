@@ -168,7 +168,16 @@ describe('trust proxy opt-in', () => {
     expect(parseTrustProxy({})).toBe(false);
     expect(parseTrustProxy({ OUTPOST_TRUST_PROXY: 'true' })).toBe(false);
     expect(parseTrustProxy({ OUTPOST_TRUST_PROXY: '0' })).toBe(false);
-    expect(parseTrustProxy({ OUTPOST_TRUST_PROXY: '1' })).toBe(true);
+    expect(parseTrustProxy({ OUTPOST_TRUST_PROXY: '1' })).toBe(1);
+  });
+
+  it('returns a hop count, not a boolean, so Fastify trusts exactly one proxy', () => {
+    // trustProxy: true means trust-ALL-proxies (leftmost/attacker-controlled
+    // XFF entry); the fix is to hand Fastify the number 1 (trust one hop,
+    // rightmost/edge-appended entry) instead.
+    const result = parseTrustProxy({ OUTPOST_TRUST_PROXY: '1' });
+    expect(result).toBe(1);
+    expect(typeof result).toBe('number');
   });
 });
 

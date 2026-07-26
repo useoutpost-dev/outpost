@@ -27,8 +27,12 @@ Phase 8 filed as unresolved with measured data instead of estimates.
 - [ ] Validate preview proxy on live Fly: wildcard DNS + TLS for
       `*.OUTPOST_PREVIEW_DOMAIN`, public/private port toggle, framework HMR over WSS.
 - [ ] Rate limiting verified against a real deployment behind Fly's proxy —
-      `OUTPOST_TRUST_PROXY` + `Fly-Client-IP`/`X-Forwarded-For` produce correct
-      per-client buckets and cannot be spoofed when the opt-in is off.
+      `OUTPOST_TRUST_PROXY` + `X-Forwarded-For` produce correct per-client buckets
+      and cannot be spoofed when the opt-in is off. (`Fly-Client-IP` was named here
+      originally; Fastify never reads it — measured 2026-07-26, claim removed.)
+      Code fix landed: `trustProxy` is a hop count, not a boolean, because `true`
+      meant trust-all and took the client-controlled LEFTMOST XFF entry. Live
+      confirmation against the real deployment is still OUTSTANDING.
 - [ ] Operational basics for day 2: DB backup/restore procedure for the SQLite volume,
       documented `OUTPOST_MASTER_KEY` rotation path with API-key re-encryption.
 - [ ] Full regression green + `/security-check` on any code changed by this phase.

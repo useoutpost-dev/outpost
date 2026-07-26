@@ -144,7 +144,7 @@ is missing (`apps/server/src/index.ts: loadBootConfig`).
 | `OUTPOST_PREVIEW_DOMAIN` | no | Bare domain (no scheme/port/path) for the preview proxy, e.g. `preview.example.com`. Omit to leave the preview proxy unwired. |
 | `OUTPOST_DB_PATH` | no | Defaults to `outpost.db`. Set to a path under your mounted volume (step 5) for persistence. |
 | `PORT` | no | Defaults to `3001` if unset or non-numeric. |
-| `OUTPOST_TRUST_PROXY` | no | Set to `1` on Fly, since its edge proxy fronts the app and sets `X-Forwarded-For`/`Fly-Client-IP` — without it, every user can share one `/auth/login` rate-limit bucket. **Do not set this if the server is directly reachable on a public port** (not the case for a standard Fly deploy): the header becomes attacker-controlled and the login limiter can be bypassed. See `docs/env-reference.md`. |
+| `OUTPOST_TRUST_PROXY` | no | Set to `1` on Fly, since its edge proxy fronts the app and appends `X-Forwarded-For` itself — without it, every user can share one `/auth/login` rate-limit bucket. **Do not set this if the server is directly reachable on a public port** (not the case for a standard Fly deploy): the header becomes attacker-controlled and the login limiter can be bypassed. See `docs/env-reference.md`. |
 
 ```sh
 flyctl secrets set --app <your-server-app-name> \

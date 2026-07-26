@@ -101,10 +101,12 @@ export const TERMINAL_UPGRADE_RATE_LIMIT: FixedWindowOptions = { limit: 60, wind
  *     spoofed `X-Forwarded-For`, but if a real proxy fronts the app without
  *     preserving per-client peer addresses (e.g. Fly's edge), every request
  *     can collapse onto one bucket and trip spurious 429s.
- *   - on: `req.ip` is derived from `X-Forwarded-For`/`Fly-Client-IP`. Correct
- *     behind a trusted proxy that sets those headers itself, but if the
- *     server is directly reachable on a public port, the header is
- *     attacker-controlled and the limiter is trivially bypassed by rotating it.
+ *   - on: one-hop trust — `req.ip` is the `X-Forwarded-For` entry the nearest
+ *     proxy appended itself (e.g. Fly's edge), so a client-supplied XFF
+ *     prefix is ignored. Correct behind exactly one real proxy, but if the
+ *     server is directly reachable on a public port, there is no real proxy
+ *     to append anything, so the client's own XFF becomes the rightmost
+ *     entry and is honoured — the limiter is trivially bypassed by rotating it.
  * This function just reads `req.ip`; it never parses headers itself.
  */
 export function ipKey(req: Pick<FastifyRequest, 'ip'>): string {
