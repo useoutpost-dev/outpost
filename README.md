@@ -62,7 +62,18 @@ See `.claude/docs/security-checklist.md`.
 
 ## Current status
 
-Phases 0–7 (scaffold, auth, sandbox lifecycle, terminal, credentials/accounts, telemetry, manager UI + preview proxy, onboarding/settings) are implemented and tested. There is no packaged release yet — running Outpost means cloning the repo and deploying it yourself per [`docs/deploy-fly.md`](docs/deploy-fly.md). Hardening (Phase 8, in progress) covers docs, egress lockdown follow-ups, and pre-merge security review. Expect rough edges; this is a self-host project for people comfortable operating their own Fly.io infrastructure.
+Phases 0–8 are implemented, tested, and merged: scaffold, auth, sandbox lifecycle, terminal, credentials/accounts, telemetry, manager UI + preview proxy, onboarding/settings, and hardening (single-origin production serving, rate limiting, sandbox resource limits, self-hoster docs).
+
+Phase 9 — first real deployment and infrastructure validation — is **in progress and not complete**. Be aware of what that means before relying on this:
+
+- The deploy path in [`docs/deploy-fly.md`](docs/deploy-fly.md) has been walked but not yet validated end to end by a clean-room self-hoster.
+- Sandbox resource limits in `apps/server/src/sandboxes/limits.ts` are conservative estimates, **not measured** under a real Claude Code session.
+- The credential-refresh race described in [`.claude/docs/known-limitations.md`](.claude/docs/known-limitations.md) is **unresolved**. A test harness exists (`apps/server/scripts/refresh-race-test.ts`) but has never been run.
+- Preview-proxy wildcard DNS/TLS and HMR are unvalidated against live Fly.
+
+Day-2 operations are documented and the tooling is tested: [`docs/backup-restore.md`](docs/backup-restore.md) (`apps/server/scripts/backup-db.ts`) and [`docs/key-rotation.md`](docs/key-rotation.md) (`apps/server/scripts/rotate-master-key.ts`). The backup path is verified locally against a live-writer WAL database; the restore half and every Fly-side step are reviewed-against-source only.
+
+There is no packaged release yet — running Outpost means cloning the repo and deploying it yourself. Expect rough edges; this is a self-host project for people comfortable operating their own Fly.io infrastructure.
 
 <!-- screenshot: onboarding flow -->
 
