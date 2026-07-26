@@ -164,21 +164,37 @@ allows": the daemon needs root, the workspace shell does not.
 
 Registry: **`ghcr.io/useoutpost-dev/outpost-sandbox`**.
 
+**Always pass `--platform linux/amd64`.** Fly Machines are x86_64. On an Apple
+Silicon Mac a plain `docker build` produces an arm64 image that builds, pushes,
+and *pulls* without a single warning — it only fails once the machine tries to
+run it, as `exec format error` at sandbox boot. The symptom lands nowhere near
+the cause, so make the platform explicit rather than relying on the host arch.
+
 ```sh
-# From packages/sandbox-image/
-docker build -t ghcr.io/useoutpost-dev/outpost-sandbox:latest .
-
-# Tag with the Claude Code CLI version for traceability (recommended):
-docker build \
+# From packages/sandbox-image/ (requires a GHCR login: `docker login ghcr.io`).
+# Tag with the Claude Code CLI version for traceability alongside `latest`.
+docker buildx build --platform linux/amd64 --provenance=false \
   -t ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208 \
-  -t ghcr.io/useoutpost-dev/outpost-sandbox:latest .
-
-# Push (requires a GHCR login: `docker login ghcr.io`):
-docker push ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208
-docker push ghcr.io/useoutpost-dev/outpost-sandbox:latest
+  -t ghcr.io/useoutpost-dev/outpost-sandbox:latest \
+  --push .
 ```
 
-Then set `OUTPOST_SANDBOX_IMAGE` on the server app to the pushed tag.
+`buildx --push` builds and pushes in one step; a plain
+`docker build --platform linux/amd64` followed by `docker push` also works.
+
+Verify the arch of what you actually pushed — this is the only check that
+catches the mistake before a sandbox create does:
+
+```sh
+docker manifest inspect ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208 \
+  | grep -A2 '"platform"'
+```
+
+It must report `"architecture": "amd64"`.
+
+Then set `OUTPOST_SANDBOX_IMAGE` on the server app to the pushed tag. The image
+must also be a **public** GHCR package — Outpost passes no registry credentials
+on machine create, so Fly pulls anonymously. See `docs/deploy-fly.md` step 4.
 
 ## Deployment: two Fly apps
 
@@ -206,5 +222,9 @@ GHCR, then point the server at the tag.
   the credential owner); a secrets-mount delivery path is future hardening
   scope.
 - **`OUTPOST_MASTER_KEY` loss is unrecoverable.** Every stored API key and
-  captured credential blob is sealed to it; there is no recovery path and key
-  rotation is intentionally unsupported for now. Back it up out-of-band.
+  captured credential blob is sealed to it, and there is no recovery path — back
+  it up out-of-band. *Rotation* is supported as of Phase 9
+  (`apps/server/src/credentials/rotate.ts`, procedure in `docs/key-rotation.md`):
+  it re-encrypts every stored secret to a new key in one transaction. Rotation
+  needs the **current** key to succeed, so it is not a recovery path for a lost
+  one.
