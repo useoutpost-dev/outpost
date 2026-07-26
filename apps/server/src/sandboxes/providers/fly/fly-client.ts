@@ -54,6 +54,26 @@ export interface CreateMachineInput {
   config: FlyMachineConfig;
 }
 
+export interface ExecMachineInput {
+  /** argv array — never a shell string, so nothing is shell-interpolated. */
+  command: string[];
+  /** Server-side (Fly) execution cap, in seconds. */
+  timeoutSeconds: number;
+  /** Client-side abort so a hung Fly request cannot hang the caller. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Raw Fly exec response. Field names are Fly's; the provider maps them to
+ * ExecResult. stdout/stderr may contain credential material and must never be
+ * logged or placed in an error cause.
+ */
+export interface FlyExecResponse {
+  exit_code?: number;
+  stdout?: string;
+  stderr?: string;
+}
+
 /**
  * Wraps a fetch failure or non-2xx response in an OutpostError, keeping the Fly
  * body out of safeMessage. Network failure / 5xx -> PROVIDER_UNAVAILABLE (503);
@@ -83,6 +103,7 @@ export interface FlyClient {
   listMachines(): Promise<FlyMachine[]>;
   stopMachine(machineId: string): Promise<void>;
   destroyMachine(machineId: string): Promise<void>;
+  execMachine(machineId: string, input: ExecMachineInput): Promise<FlyExecResponse>;
 }
 
 export function createFlyClient(
@@ -95,7 +116,11 @@ export function createFlyClient(
    * (PROVIDER_UNAVAILABLE) from other non-2xx (PROVIDER_ERROR). Returns the raw
    * Response so callers decide whether to parse JSON.
    */
-  async function request(path: string, init: RequestInit): Promise<Response> {
+  async function request(
+    path: string,
+    init: RequestInit,
+    opts: { redactBody?: boolean } = {},
+  ): Promise<Response> {
     let res: Response;
     try {
       res = await fetcher(`${BASE_URL}${path}`, {
@@ -112,7 +137,9 @@ export function createFlyClient(
 
     if (res.ok) return res;
 
-    const bodyText = await readBodyText(res);
+    // Exec responses can echo command output (credential material), so their
+    // bodies are dropped entirely rather than carried in the error cause.
+    const bodyText = opts.redactBody ? '[redacted]' : await readBodyText(res);
     const cause = { path, status: res.status, body: bodyText };
     if (res.status >= 500) {
       throw unavailable(cause);
@@ -172,6 +199,25 @@ export function createFlyClient(
       await request(`/apps/${app}/machines/${encodeURIComponent(machineId)}?force=true`, {
         method: 'DELETE',
       });
+    },
+
+    async execMachine(machineId, input) {
+      const res = await request(
+        `/apps/${app}/machines/${encodeURIComponent(machineId)}/exec`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ command: input.command, timeout: input.timeoutSeconds }),
+          ...(input.signal ? { signal: input.signal } : {}),
+        },
+        { redactBody: true },
+      );
+      try {
+        return (await res.json()) as FlyExecResponse;
+      } catch {
+        // The parse error is discarded: JSON syntax errors quote the offending
+        // body, which for exec can be command output (credential material).
+        throw unavailable({ path: 'execMachine', kind: 'parse' });
+      }
     },
   };
 }

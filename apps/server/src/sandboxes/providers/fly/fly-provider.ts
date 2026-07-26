@@ -24,6 +24,11 @@ export interface FlyProviderConfig {
    * sleeping ~90s. Defaults are production values.
    */
   poll?: PollConfig;
+  /**
+   * Wall-clock cap for a single exec, in ms. Optional so tests can drive tiny
+   * timings. Defaults to DEFAULT_EXEC_TIMEOUT_MS.
+   */
+  execTimeoutMs?: number;
 }
 
 export interface PollConfig {
@@ -38,6 +43,10 @@ export interface PollConfig {
 const DEFAULT_POLL: PollConfig = { startMs: 500, maxIntervalMs: 5_000, totalMs: 90_000 };
 
 const WORKSPACE_PATH = '/workspace';
+
+/** Default single-exec cap. Long enough for `cat` of a credential file, short
+ * enough that a wedged machine cannot pin a request handler. */
+const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -103,6 +112,7 @@ function isFlyNotFound(err: unknown): boolean {
 export function createFlyProvider(config: FlyProviderConfig, fetcher?: Fetcher): SandboxProvider {
   const client: FlyClient = createFlyClient(config.apiToken, config.app, fetcher);
   const poll = config.poll ?? DEFAULT_POLL;
+  const execTimeoutMs = config.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
 
   /** Poll getMachine with exponential backoff until 'started' or the total cap. */
   async function waitForStarted(machineId: string): Promise<FlyMachine> {
@@ -271,6 +281,66 @@ export function createFlyProvider(config: FlyProviderConfig, fetcher?: Fetcher):
     return machines.map((m) => toSandbox(m));
   }
 
+  /**
+   * Run an argv command inside a machine via the Fly Machines exec API.
+   *
+   * SECURITY: stdout/stderr are returned to the caller opaquely and are never
+   * logged, never parsed, and never placed in an error cause — exec is used by
+   * `credentials/service.ts` to read Claude credential files.
+   */
+  async function exec(id: string, cmd: string[]): Promise<ExecResult> {
+    if (cmd.length === 0) {
+      throw new OutpostError('BAD_REQUEST', 400, 'exec command must not be empty');
+    }
+
+    // Fly returns an opaque 400 when execing a non-running machine; check first
+    // so callers get a precise, typed error instead.
+    let machine: FlyMachine;
+    try {
+      machine = await client.getMachine(id);
+    } catch (err) {
+      if (isFlyNotFound(err)) {
+        throw new OutpostError('NOT_FOUND', 404, 'sandbox machine not found', {
+          cause: { machineId: id },
+        });
+      }
+      throw err;
+    }
+    if (machine.state !== 'started') {
+      throw new OutpostError('PROVIDER_ERROR', 502, 'sandbox is not running', {
+        cause: { machineId: id, state: machine.state },
+      });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), execTimeoutMs);
+    let raw;
+    try {
+      raw = await client.execMachine(id, {
+        command: cmd,
+        // Ask Fly to give up slightly earlier than we do, so a server-side stop
+        // is preferred over a client-side abort.
+        timeoutSeconds: Math.max(1, Math.floor(execTimeoutMs / 1000)),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new OutpostError('TIMEOUT', 504, 'sandbox command timed out', {
+          cause: { machineId: id, timeoutMs: execTimeoutMs },
+        });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    return {
+      exitCode: typeof raw.exit_code === 'number' ? raw.exit_code : -1,
+      stdout: typeof raw.stdout === 'string' ? raw.stdout : '',
+      stderr: typeof raw.stderr === 'string' ? raw.stderr : '',
+    };
+  }
+
   function notImplemented(): never {
     throw new OutpostError('INTERNAL', 501, 'not implemented');
   }
@@ -281,9 +351,7 @@ export function createFlyProvider(config: FlyProviderConfig, fetcher?: Fetcher):
     destroy,
     get,
     list,
-    async exec(): Promise<ExecResult> {
-      return notImplemented();
-    },
+    exec,
     async terminalEndpoint(id: string): Promise<TerminalEndpoint> {
       // `id` is the Fly machine id (the providerRef used by stop/destroy).
       // Confirm the machine exists before handing back a dial URL so a stale ref

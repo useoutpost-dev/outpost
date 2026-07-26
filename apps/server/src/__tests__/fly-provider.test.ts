@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OutpostError, type SandboxSpec } from '@outpost/shared-api';
 import { createFlyProvider, type PollConfig } from '../sandboxes/providers/fly/fly-provider.js';
 import { type Fetcher } from '../sandboxes/providers/fly/fly-client.js';
@@ -25,9 +25,10 @@ interface Recorded {
   url: string;
   method: string;
   body?: unknown;
+  signal?: AbortSignal | null;
 }
 
-type Handler = (rec: Recorded) => Response;
+type Handler = (rec: Recorded) => Response | Promise<Response>;
 
 /**
  * Scripted fetcher: each matcher is (predicate, handler). First match wins.
@@ -43,6 +44,7 @@ function scriptedFetcher(routes: Array<[(rec: Recorded) => boolean, Handler]>): 
       url,
       method: init?.method ?? 'GET',
       body: init?.body ? JSON.parse(init.body as string) : undefined,
+      signal: init?.signal ?? null,
     };
     calls.push(rec);
     for (const [pred, handler] of routes) {
@@ -334,6 +336,178 @@ describe('fly-provider get / list state mapping', () => {
   });
 });
 
+describe('fly-provider exec', () => {
+  const isExec = (r: Recorded) => r.method === 'POST' && r.url.endsWith('/exec');
+  const running = () => json({ id: 'm_1', state: 'started' });
+  /** Stand-in for credential material read out of a sandbox. */
+  const SECRET = '{"accessToken":"sk-ant-oat-SUPERSECRET"}';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function execConfig(execTimeoutMs = 50) {
+    return { ...baseConfig(), execTimeoutMs };
+  }
+
+  it('returns stdout, stderr and exit code and sends the command as argv', async () => {
+    const { fetcher, calls } = scriptedFetcher([
+      [isGetMachine, running],
+      [isExec, () => json({ exit_code: 0, stdout: SECRET, stderr: 'warn' })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    const res = await provider.exec('m_1', ['cat', '/home/user/.claude/.credentials.json']);
+
+    expect(res).toEqual({ exitCode: 0, stdout: SECRET, stderr: 'warn' });
+    const execCall = calls.find(isExec)!;
+    expect(execCall.url).toContain('/machines/m_1/exec');
+    expect((execCall.body as { command: string[] }).command).toEqual([
+      'cat',
+      '/home/user/.claude/.credentials.json',
+    ]);
+    // A server-side timeout is always requested so Fly stops a wedged command.
+    expect((execCall.body as { timeout: number }).timeout).toBeGreaterThan(0);
+  });
+
+  it('preserves a non-zero exit code without throwing', async () => {
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, running],
+      [isExec, () => json({ exit_code: 1, stdout: '', stderr: 'No such file' })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    await expect(provider.exec('m_1', ['cat', '/missing'])).resolves.toMatchObject({
+      exitCode: 1,
+      stderr: 'No such file',
+    });
+  });
+
+  it('rejects an empty command with BAD_REQUEST and makes no calls', async () => {
+    const { fetcher, calls } = scriptedFetcher([]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    await expect(provider.exec('m_1', [])).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      httpStatus: 400,
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('maps a non-2xx Fly response to PROVIDER_ERROR without leaking the body', async () => {
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, running],
+      [isExec, () => new Response(`exec refused: ${SECRET}`, { status: 400 })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    const err = (await provider.exec('m_1', ['cat', '/x']).catch((e) => e)) as OutpostError;
+    expect(err.code).toBe('PROVIDER_ERROR');
+    expect(err.httpStatus).toBe(502);
+    expect(err.safeMessage).not.toContain('SUPERSECRET');
+    expect(JSON.stringify(err.cause ?? {})).not.toContain('SUPERSECRET');
+  });
+
+  it('maps a 5xx Fly response to PROVIDER_UNAVAILABLE', async () => {
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, running],
+      [isExec, () => new Response('boom', { status: 503 })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    await expect(provider.exec('m_1', ['cat', '/x'])).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      httpStatus: 503,
+    });
+  });
+
+  it('maps a network failure to PROVIDER_UNAVAILABLE', async () => {
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, running],
+      [
+        isExec,
+        () => {
+          throw new TypeError('fetch failed');
+        },
+      ],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    await expect(provider.exec('m_1', ['cat', '/x'])).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      httpStatus: 503,
+    });
+  });
+
+  it('aborts a hung exec and fails with TIMEOUT', async () => {
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, running],
+      [
+        // Never resolves on its own; only the provider's abort ends it.
+        isExec,
+        (rec) =>
+          new Promise<Response>((_resolve, reject) => {
+            rec.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError')),
+            );
+          }),
+      ],
+    ]);
+    const provider = createFlyProvider(execConfig(5), fetcher);
+    const err = (await provider.exec('m_1', ['sleep', '999']).catch((e) => e)) as OutpostError;
+    expect(err.code).toBe('TIMEOUT');
+    expect(err.httpStatus).toBe(504);
+  });
+
+  it('refuses to exec against a machine that is not running', async () => {
+    const { fetcher, calls } = scriptedFetcher([
+      [isGetMachine, () => json({ id: 'm_1', state: 'stopped' })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    await expect(provider.exec('m_1', ['cat', '/x'])).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+      httpStatus: 502,
+    });
+    expect(calls.some(isExec)).toBe(false);
+  });
+
+  it('maps a missing machine to NOT_FOUND', async () => {
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, () => new Response('not found', { status: 404 })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    await expect(provider.exec('gone', ['cat', '/x'])).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      httpStatus: 404,
+    });
+  });
+
+  it('returns unparseable exec output as PROVIDER_UNAVAILABLE without echoing it', async () => {
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, running],
+      [isExec, () => new Response(`not json ${SECRET}`, { status: 200 })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    const err = (await provider.exec('m_1', ['cat', '/x']).catch((e) => e)) as OutpostError;
+    expect(err.code).toBe('PROVIDER_UNAVAILABLE');
+    expect(JSON.stringify(err.cause ?? {})).not.toContain('SUPERSECRET');
+  });
+
+  it('never logs exec output', async () => {
+    const seen: string[] = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        seen.push(args.map((a) => String(a)).join(' '));
+      });
+    }
+
+    const { fetcher } = scriptedFetcher([
+      [isGetMachine, running],
+      [isExec, () => json({ exit_code: 0, stdout: SECRET, stderr: SECRET })],
+    ]);
+    const provider = createFlyProvider(execConfig(), fetcher);
+    const res = await provider.exec('m_1', ['cat', '/creds']);
+
+    expect(res.stdout).toBe(SECRET); // returned to the caller...
+    expect(seen.join('\n')).not.toContain('SUPERSECRET'); // ...but never logged
+    expect(seen).toHaveLength(0);
+  });
+});
+
 describe('fly-provider stop and unimplemented methods', () => {
   it('stop posts to the machine stop endpoint', async () => {
     const { fetcher, calls } = scriptedFetcher([
@@ -344,13 +518,9 @@ describe('fly-provider stop and unimplemented methods', () => {
     expect(calls[0]!.url).toContain('/machines/m_1/stop');
   });
 
-  it('exec, mount and ports throw INTERNAL 501 (Phase 3)', async () => {
+  it('mount and ports throw INTERNAL 501 (Phase 3)', async () => {
     const { fetcher } = scriptedFetcher([]);
     const provider = createFlyProvider(baseConfig(), fetcher);
-    await expect(provider.exec('m_1', ['ls'])).rejects.toMatchObject({
-      code: 'INTERNAL',
-      httpStatus: 501,
-    });
     await expect(provider.mount('m_1', { volumeId: 'v', path: '/x' })).rejects.toMatchObject({
       code: 'INTERNAL',
       httpStatus: 501,

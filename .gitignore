@@ -6,3 +6,5 @@ dist/
 .env
 coverage/
 .obsidian/
+# refresh-race harness reports (quote sandbox terminal output)
+apps/server/scripts/.race-output/

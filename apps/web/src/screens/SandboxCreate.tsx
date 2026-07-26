@@ -18,6 +18,11 @@ export interface AccountPublic {
   createdAt: string;
 }
 
+interface SandboxSummary {
+  status: string;
+  accountId: string | null;
+}
+
 type AccountMode = 'existing' | 'new-subscription' | 'new-api-key' | 'none';
 
 export interface SandboxCreateProps {
@@ -38,6 +43,10 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
   const [accountsLoading, setAccountsLoading] = useState(true);
   const [accountsError, setAccountsError] = useState<string | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  // Count of currently-running sandboxes per accountId, used only to warn when a
+  // subscription (OAuth) account would end up shared across concurrent sandboxes —
+  // those share one credential file and can race on token refresh.
+  const [runningCountByAccount, setRunningCountByAccount] = useState<Record<string, number>>({});
 
   // — new account fields —
   const [newLabel, setNewLabel] = useState('');
@@ -66,7 +75,27 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
         setAccountsError(err instanceof Error ? err.message : String(err));
         setAccountsLoading(false);
       });
+
+    fetch('/api/sandboxes', { credentials: 'include' })
+      .then((res) => (res.ok ? (res.json() as Promise<SandboxSummary[]>) : []))
+      .then((data) => {
+        const counts: Record<string, number> = {};
+        for (const sb of data) {
+          if (sb.accountId && sb.status === 'running') {
+            counts[sb.accountId] = (counts[sb.accountId] ?? 0) + 1;
+          }
+        }
+        setRunningCountByAccount(counts);
+      })
+      // Best-effort only — the picker still works without the warning if this fails.
+      .catch(() => {});
   }, []);
+
+  const selectedAccount = accounts.find((a) => a.id === selectedAccountId) ?? null;
+  const showSharedCredentialsWarning =
+    accountMode === 'existing' &&
+    selectedAccount?.kind === 'subscription' &&
+    (runningCountByAccount[selectedAccount.id] ?? 0) >= 1;
 
   function handleNameChange(v: string) {
     setName(v);
@@ -254,10 +283,29 @@ export function SandboxCreate({ onCreated, onBack }: SandboxCreateProps) {
                         {!acc.hasCredentials && (
                           <span className="ml-2 text-ash/60">· no credentials yet</span>
                         )}
+                        {acc.kind === 'subscription' && (runningCountByAccount[acc.id] ?? 0) >= 1 && (
+                          <span className="ml-2 text-rust">
+                            · in use by {runningCountByAccount[acc.id]} running sandbox
+                            {runningCountByAccount[acc.id] === 1 ? '' : 'es'}
+                          </span>
+                        )}
                       </span>
                     </div>
                   </label>
                 ))}
+              </div>
+            )}
+
+            {showSharedCredentialsWarning && (
+              <div className="ml-5 flex items-start gap-2 rounded border border-rust/30 bg-rust/10 px-3 py-2.5">
+                <span className="mt-0.5 flex h-3.5 w-3.5 flex-none items-center justify-center rounded-sm border border-rust/50 bg-rust/25 font-mono text-[10px] text-rust">
+                  !
+                </span>
+                <span className="font-body text-[12.5px] text-bonewhite">
+                  Shared subscription credentials: this account is already used by a running
+                  sandbox. Concurrent sandboxes sharing one subscription login may fight over
+                  token refresh and cause auth failures.
+                </span>
               </div>
             )}
 

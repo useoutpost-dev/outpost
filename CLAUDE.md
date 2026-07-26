@@ -48,6 +48,10 @@ Reject subagent work if any of:
 - DB: SQLite + Drizzle (self-host friendly; schema owned by main thread)
 - Deploy target: Fly.io Machines first, behind a `SandboxProvider` interface (Hetzner/DO later)
 - Auth: GitHub OAuth, single-user allowlist (Tier 0)
+- Prod deploy (Phase 8): single Fly Machine serves API + web UI from one origin, no compile
+  step — server runs via `tsx` from TS source. Build context is the repo root
+  (`apps/server/Dockerfile`, `apps/server/docker-entrypoint.sh`, `fly.toml`, `.dockerignore`).
+  See `docs/deploy-fly.md` and `docs/env-reference.md` (source of truth for env vars).
 
 ## Architecture boundaries
 
@@ -57,6 +61,27 @@ Reject subagent work if any of:
   Only `src/server/credentials/` may read/write credential files.
 - All Claude Code internals (JSONL parsing, credential paths, usage estimation) go through
   adapter modules in `packages/shared/claude-adapters/`. One adapter per undocumented surface.
+- Single-origin serving (Phase 8): `apps/server/src/static/serve.ts` serves `apps/web/dist`
+  (override via `OUTPOST_WEB_DIST`) with an SPA history fallback, behind Fastify — no CORS
+  surface, so the SameSite=Lax session cookie and terminal WS just work. `serveWeb` defaults
+  `false` in `buildApp`; boot opts in explicitly.
+- All API routes live under `/api` (plus `/auth`, `/health`, `/v1`). Settings and onboarding
+  moved from `/settings` / `/onboarding*` to `/api/settings` / `/api/onboarding*` in Phase 8 —
+  they were 404ing in prod because the web client always called the `/api` prefix. Do not
+  register new server routes outside `/api`, `/auth`, `/health`, `/v1` without updating
+  `SERVER_PATH_PREFIXES` in `serve.ts`.
+- Rate limiting: shared in-process `FixedWindowLimiter`
+  (`apps/server/src/rate-limit/limiter.ts`) on `/auth/login`, `POST /api/sandboxes`, and the
+  terminal WS upgrade. No external rate-limit dependency — self-host is single-process.
+- Sandbox resource limits: CPU/memory/disk defaults live in `apps/server/src/sandboxes/limits.ts`,
+  overridable via `OUTPOST_SANDBOX_CPUS`/`_MEMORY_MB`/`_DISK_GB` (invalid input warns and falls
+  back, never crashes boot). Defaults are conservative estimates, NOT measured under a real
+  Claude Code session — revisit once real usage data exists.
+- **UNSETTLED — credential-refresh race:** shared-subscription sandboxes may race on OAuth
+  refresh-token rotation (see `apps/server/scripts/refresh-race-test.ts` for the full mechanism).
+  The harness is now capable (`FlyProvider.exec()` is implemented) but has NEVER been run — it
+  requires an explicit `--i-understand-this-costs-money` opt-in because it creates real Fly
+  machines. Do not assume this is resolved or safe until a run produces a report.
 
 ## Workflow
 
@@ -72,3 +97,6 @@ Reject subagent work if any of:
   Outpost-owned infrastructure for OTHER users. Self-host = user's own infra = fine.
 - Multi-account picker: supported auth modes are (a) shared subscription credentials,
   (b) separate credentials per sandbox, (c) API key per sandbox. All stored user-side.
+- Known limitations tracked in `.claude/docs/known-limitations.md`, including (Phase 8):
+  sandbox isolation depends on the provider being a microVM (Fly Machines); a future
+  container-based `SandboxProvider` must add its own hardening.

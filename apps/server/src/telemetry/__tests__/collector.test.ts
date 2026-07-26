@@ -2,11 +2,19 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import Fastify from 'fastify';
+import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { registerCollectorRoutes } from '../collector.js';
 import { usage } from '../../db/schema.js';
 import type { Db } from '../../db/client.js';
-import { makeTestDb } from '../../__tests__/helpers.js';
+import {
+  makeTestDb,
+  testGithubConfig,
+  makeFakeSandboxService,
+  makeStubSessionManager,
+  makeFakeCredentialsService,
+} from '../../__tests__/helpers.js';
+import { buildApp } from '../../index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const readFixtureText = (name: string): string =>
@@ -91,5 +99,33 @@ describe('collector POST /v1/metrics', () => {
     expect(res.statusCode).toBe(400);
     expect(res.json()).toEqual({ error: 'unrecognized payload' });
     expect(rowCount(db)).toBe(0);
+  });
+});
+
+describe('collector POST /v1/metrics — 500 path via the app-level error handler', () => {
+  it('returns a generic OutpostError body on an unexpected DB failure, never the payload', async () => {
+    const collectorDb = makeTestDb();
+    const app = buildApp({
+      db: collectorDb,
+      githubConfig: testGithubConfig,
+      sandboxService: makeFakeSandboxService(collectorDb),
+      sessionManager: makeStubSessionManager(),
+      credentialsService: makeFakeCredentialsService(collectorDb),
+      collectorToken: TOKEN,
+    });
+    collectorDb.run(sql`DROP TABLE usage`);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/metrics',
+      payload: readFixtureText('otlp-valid.json'),
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${TOKEN}`,
+      },
+    });
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: { code: 'INTERNAL', message: 'internal error' } });
+    await app.close();
   });
 });

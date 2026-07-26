@@ -4,6 +4,7 @@ export type OutpostErrorCode =
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT'
+  | 'RATE_LIMITED'
   | 'TIMEOUT'
   | 'PROVIDER_UNAVAILABLE'
   | 'PROVIDER_ERROR'

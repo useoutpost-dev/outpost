@@ -1,0 +1,61 @@
+# Fly.io config for the Outpost SERVER app.
+#
+# Outpost is two Fly apps (docs/deploy-fly.md, packages/sandbox-image/README.md):
+#   1. this one — the Fastify API + web UI, deployed with `flyctl deploy`;
+#   2. the sandbox app — never deployed to; the server creates machines in it
+#      via the Machines API. It has no fly.toml.
+#
+# Secrets are NEVER stored here. Set them with `flyctl secrets set` — the full
+# list and validation rules are in docs/env-reference.md.
+
+app = "outpost-server"
+primary_region = "iad"
+
+[build]
+  dockerfile = "apps/server/Dockerfile"
+
+[env]
+  # Must match the internal_port below and the server's PORT fallback (3001).
+  PORT = "3001"
+  # Points into the mounted volume; the default (`outpost.db`, relative to cwd)
+  # would sit on the ephemeral machine filesystem and be lost on every deploy.
+  OUTPOST_DB_PATH = "/data/outpost.db"
+
+# SQLite + WAL on a single attached volume. Do not scale this app past one
+# machine: better-sqlite3 opens the file locally and a second machine would get
+# its own volume, not a shared one.
+[mounts]
+  source = "outpost_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 3001
+  force_https = true
+
+  # Auto-stop is deliberately OFF. Stopping the machine destroys in-memory state
+  # the server owns and cannot rebuild: preview-port grants (proxy/grants.ts) and
+  # live PTY/terminal sessions (terminal/session-manager.ts). A suspended machine
+  # would silently drop every attached terminal. Keep exactly one machine warm.
+  auto_stop_machines = false
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    # Long-lived terminal WebSockets hold a connection each; keep the soft limit
+    # well below the hard limit so a busy session set never sheds load.
+    soft_limit = 200
+    hard_limit = 400
+
+  # /health is in PUBLIC_PATHS (auth/middleware.ts), so the checker needs no
+  # credentials and a 200 here means routing + boot + migrations all succeeded.
+  [[http_service.checks]]
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "30s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

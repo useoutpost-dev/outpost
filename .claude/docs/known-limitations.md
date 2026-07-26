@@ -105,3 +105,27 @@ the short-lived grants out of the database also avoids persisting bearer materia
 
 **Mitigation:** Run one Outpost server replica. Reopen the private preview from the manager
 after a restart; the manager will mint a new audience-bound one-time exchange URL.
+
+## Sandbox isolation depends on the provider being a microVM (Phase 8)
+
+**What:** Inside a sandbox, `dockerd` runs as root with no hardening flags
+(`packages/sandbox-image/entrypoint.sh:21` — no `userns-remap`, no `--default-ulimit`),
+and the non-root `outpost` user is a member of the `docker` group. Anything Claude Code
+executes in a sandbox can therefore talk to the Docker socket and escalate to root *inside
+that sandbox*. There is no `no-new-privileges`, no seccomp profile, and no pids-limit
+anywhere in the image.
+
+**Why accepted:** On Fly, sandboxes are Firecracker microVMs with their own kernel, so those
+are Docker-level controls with nothing to attach to — the Machines API has no `privileged`
+field to set. The security boundary is the microVM, not in-container privilege separation,
+and root-inside-your-own-sandbox is not a privilege escalation in a single-user product.
+The security sweep in Phase 8 confirmed the missing flags are N/A under this provider.
+
+**Mitigation / future risk:** This is a load-bearing assumption about the *provider*, not a
+property of the image. `SandboxProvider` is designed to grow container-based backends
+(Hetzner/DO are planned in `CLAUDE.md`). Under a plain-Docker provider the same image would
+give a sandbox escape to the host daemon. Any non-microVM provider MUST add
+`--security-opt no-new-privileges`, a seccomp profile, `--pids-limit`, and either drop the
+`outpost` user from the `docker` group or run rootless dockerd — and must not reuse this
+image unchanged. Note that the smoke-test command in `packages/sandbox-image/README.md:119`
+runs it under `--privileged` for local testing, which is explicitly not a deployment posture.

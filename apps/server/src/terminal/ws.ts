@@ -2,6 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import { OutpostError } from '@outpost/shared-api';
 import type { SessionManager } from './session-manager.js';
+import {
+  FixedWindowLimiter,
+  TERMINAL_UPGRADE_RATE_LIMIT,
+  identityKey,
+  rateLimitHook,
+} from '../rate-limit/limiter.js';
 
 /**
  * Registers the terminal WebSocket route.
@@ -23,6 +29,8 @@ export interface TerminalRouteDeps {
   lookupSandbox(id: string): { status: string; terminalToken: string | null } | undefined;
   /** Base URL of the app; a browser Origin header must match its origin. */
   allowedOrigin: string;
+  /** Injectable limiter (tests drive a fake clock / tighter limit). */
+  upgradeLimiter?: FixedWindowLimiter;
 }
 
 /** Application close codes (4000-4999 are reserved for app use per RFC 6455). */
@@ -43,6 +51,18 @@ export function registerTerminalRoute(app: FastifyInstance, deps: TerminalRouteD
       throw new OutpostError('FORBIDDEN', 403, 'cross-origin request rejected');
     }
   });
+
+  // Each upgrade opens (or joins) a session holding an upstream socket + ring
+  // buffer, so a reconnect storm is a memory/FD amplifier. Runs on the upgrade
+  // request, after the global auth gate, so it is keyed by session identity and
+  // rejected as a plain 429 before any WebSocket exists.
+  const upgradeLimiter = deps.upgradeLimiter ?? new FixedWindowLimiter(TERMINAL_UPGRADE_RATE_LIMIT);
+  const upgradeRateLimit = rateLimitHook(
+    upgradeLimiter,
+    identityKey,
+    'too many terminal connections',
+  );
+  app.addHook('onRequest', upgradeRateLimit);
 
   app.get('/api/sandboxes/:id/terminal', { websocket: true }, async (socket: WebSocket, req) => {
     const { id } = req.params as { id: string };

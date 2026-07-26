@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../index.js';
 import { createSession } from '../../auth/auth.repo.js';
@@ -227,6 +228,19 @@ describe('ports routes', () => {
     });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: 'sandbox is not running' });
+  });
+
+  it('GET returns a generic OutpostError body on an unexpected DB failure', async () => {
+    const { app, db, id, cookie } = makeApp();
+    db.run(sql`DROP TABLE ports`);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/sandboxes/${id}/ports`,
+      headers: { cookie },
+    });
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: { code: 'INTERNAL', message: 'internal error' } });
   });
 
   it('404 when the sandbox does not exist', async () => {
