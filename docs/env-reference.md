@@ -74,7 +74,15 @@ Every var in the Required and Optional tables above belongs in that template;
 sandbox-injected vars in the third table should not, since operators never set
 them directly.
 
-> **Unverified:** this file's contents have not been diffed against the tables
-> above, so it may be missing newer vars (notably `OUTPOST_SANDBOX_CPUS`,
-> `OUTPOST_SANDBOX_MEMORY_MB`, and `OUTPOST_SANDBOX_DISK_GB`, added in phase 8).
-> Treat the tables here as authoritative and reconcile the template against them.
+Reconciled against these tables on 2026-07-26; the template now carries every
+Required and Optional var, split under explicit `REQUIRED` / `OPTIONAL` headers.
+The gap that mattered was `OUTPOST_MASTER_KEY`: required since phase 4 and absent
+from the template, so anyone setting up from it hit a boot failure with no
+corresponding line to fill in. `OUTPOST_WEB_DIST`, `OUTPOST_TRUST_PROXY`, and the
+three `OUTPOST_SANDBOX_*` resource vars were also missing and are now present as
+commented-out lines with their valid ranges.
+
+Note that the three `OUTPOST_SANDBOX_*` vars are read via
+`SANDBOX_LIMIT_SPECS[...].envVar` in `sandboxes/limits.ts`, not as literal
+`env.OUTPOST_SANDBOX_CPUS` property reads — grepping the source for the literal
+names will not find them.
