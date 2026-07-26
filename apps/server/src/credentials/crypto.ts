@@ -9,11 +9,20 @@
 //   - Key loss = stored secrets unrecoverable. There is no recovery path; if
 //     OUTPOST_MASTER_KEY is lost, every stored API key / captured credential
 //     blob is permanently undecryptable. Back the key up out-of-band.
-//   - Key rotation is OUT OF SCOPE for this phase. Changing the key invalidates
-//     all existing ciphertext; there is intentionally no re-encrypt migration.
+//   - Key rotation re-encrypts every stored secret from an old key to a new one.
+//     See `./rotate.ts` (offline, transactional) and `docs/key-rotation.md`.
+//     Changing the key WITHOUT running that rotation invalidates all existing
+//     ciphertext.
 //
 // This is the ONLY module that touches the master key. Errors never echo the
 // key material into messages or logs.
+//
+// Structure: every operation is expressed against an explicit keypair
+// (`deriveKeyPair` / `sealWith` / `openWith`) so rotation can hold TWO keypairs
+// at once — sealed box is anonymous-sender, so re-encryption must decrypt with
+// the old secret key and re-seal to the new public key in one step. The
+// env-backed `encryptSecret`/`decryptSecret` are thin wrappers over those and
+// keep the cached-single-key behaviour they always had.
 import { createRequire } from 'node:module';
 import { OutpostError } from '@outpost/shared-api';
 import type { Sodium } from './libsodium-wrappers.js';
@@ -28,7 +37,7 @@ const _sodium = require('libsodium-wrappers') as Sodium;
 const MASTER_KEY_ENV = 'OUTPOST_MASTER_KEY';
 const SEED_BYTES = 32;
 
-interface KeyPair {
+export interface KeyPair {
   publicKey: Uint8Array;
   privateKey: Uint8Array;
 }
@@ -36,33 +45,40 @@ interface KeyPair {
 let cachedKeyPair: KeyPair | null = null;
 
 /**
- * Load and derive the sealed-box keypair from the env master key. Cached after
- * first success. Missing/malformed key -> typed INTERNAL error that never
- * includes the key value.
+ * Derive a sealed-box keypair from an explicit base64 master key.
+ *
+ * `label` names the key in error messages ONLY — it is the env-var name for the
+ * ambient key and something like "old master key" during rotation. The key
+ * bytes themselves are never included in any thrown message.
+ *
+ * CONTRACT: `label` MUST be a static, non-secret string literal. It is
+ * interpolated raw into thrown messages, so passing key material, ciphertext,
+ * or any user-controlled value here would leak it into logs. The type system
+ * cannot enforce this — every call site is responsible for it.
  */
-async function getKeyPair(): Promise<KeyPair> {
-  if (cachedKeyPair) return cachedKeyPair;
-
+export async function deriveKeyPair(
+  base64Key: string | undefined,
+  label: string = MASTER_KEY_ENV,
+): Promise<KeyPair> {
   await _sodium.ready;
   const sodium = _sodium;
 
-  const raw = process.env[MASTER_KEY_ENV];
-  if (!raw || raw.trim().length === 0) {
+  if (!base64Key || base64Key.trim().length === 0) {
     throw new OutpostError(
       'INTERNAL',
       500,
-      `${MASTER_KEY_ENV} is unset or empty; cannot encrypt/decrypt credentials`,
+      `${label} is unset or empty; cannot encrypt/decrypt credentials`,
     );
   }
 
   let seed: Uint8Array;
   try {
-    seed = sodium.from_base64(raw.trim(), sodium.base64_variants.ORIGINAL);
+    seed = sodium.from_base64(base64Key.trim(), sodium.base64_variants.ORIGINAL);
   } catch {
     throw new OutpostError(
       'INTERNAL',
       500,
-      `${MASTER_KEY_ENV} is not valid base64; refusing to derive credential key`,
+      `${label} is not valid base64; refusing to derive credential key`,
     );
   }
 
@@ -70,7 +86,7 @@ async function getKeyPair(): Promise<KeyPair> {
     throw new OutpostError(
       'INTERNAL',
       500,
-      `${MASTER_KEY_ENV} must decode to ${SEED_BYTES} bytes (got ${seed.length})`,
+      `${label} must decode to ${SEED_BYTES} bytes (got ${seed.length})`,
     );
   }
 
@@ -81,7 +97,17 @@ async function getKeyPair(): Promise<KeyPair> {
     throw new OutpostError('INTERNAL', 500, 'failed to derive credential keypair from master key');
   }
 
-  cachedKeyPair = { publicKey: kp.publicKey, privateKey: kp.privateKey };
+  return { publicKey: kp.publicKey, privateKey: kp.privateKey };
+}
+
+/**
+ * Load and derive the sealed-box keypair from the env master key. Cached after
+ * first success. Missing/malformed key -> typed INTERNAL error that never
+ * includes the key value.
+ */
+async function getKeyPair(): Promise<KeyPair> {
+  if (cachedKeyPair) return cachedKeyPair;
+  cachedKeyPair = await deriveKeyPair(process.env[MASTER_KEY_ENV], MASTER_KEY_ENV);
   return cachedKeyPair;
 }
 
@@ -90,24 +116,23 @@ export function _resetKeyCache(): void {
   cachedKeyPair = null;
 }
 
-/** Encrypt a UTF-8 plaintext secret. Returns base64 sealed-box ciphertext. */
-export async function encryptSecret(plaintext: string): Promise<string> {
+/** Seal a UTF-8 plaintext to an explicit keypair. Returns base64 ciphertext. */
+export async function sealWith(plaintext: string, keyPair: KeyPair): Promise<string> {
   await _sodium.ready;
   const sodium = _sodium;
-  const { publicKey } = await getKeyPair();
   try {
-    const sealed = sodium.crypto_box_seal(sodium.from_string(plaintext), publicKey);
+    const sealed = sodium.crypto_box_seal(sodium.from_string(plaintext), keyPair.publicKey);
     return sodium.to_base64(sealed, sodium.base64_variants.ORIGINAL);
   } catch {
     throw new OutpostError('INTERNAL', 500, 'failed to encrypt credential');
   }
 }
 
-/** Decrypt a base64 sealed-box ciphertext back to its UTF-8 plaintext. */
-export async function decryptSecret(ciphertext: string): Promise<string> {
+/** Open a base64 sealed-box ciphertext with an explicit keypair. */
+export async function openWith(ciphertext: string, keyPair: KeyPair): Promise<string> {
   await _sodium.ready;
   const sodium = _sodium;
-  const { publicKey, privateKey } = await getKeyPair();
+  const { publicKey, privateKey } = keyPair;
 
   let sealed: Uint8Array;
   try {
@@ -123,4 +148,14 @@ export async function decryptSecret(ciphertext: string): Promise<string> {
     throw new OutpostError('INTERNAL', 500, 'failed to decrypt credential (wrong key or corrupt data)');
   }
   return sodium.to_string(opened);
+}
+
+/** Encrypt a UTF-8 plaintext secret. Returns base64 sealed-box ciphertext. */
+export async function encryptSecret(plaintext: string): Promise<string> {
+  return sealWith(plaintext, await getKeyPair());
+}
+
+/** Decrypt a base64 sealed-box ciphertext back to its UTF-8 plaintext. */
+export async function decryptSecret(ciphertext: string): Promise<string> {
+  return openWith(ciphertext, await getKeyPair());
 }

@@ -51,7 +51,8 @@ operation has to go through Node, where `better-sqlite3` (the driver Outpost
 already uses) is present.
 
 better-sqlite3's `.backup(path)` produces a single consistent file, safely,
-while the server keeps writing to the original DB.
+while the server keeps writing to the original DB. That call is checked in as
+`apps/server/scripts/backup-db.ts` — use the script, not a hand-pasted snippet.
 
 Open a shell on the machine and run it there:
 
@@ -62,30 +63,50 @@ flyctl ssh console --app <your-server-app-name>
 Then, on the machine:
 
 ```sh
-node -e "
-const Database = require('/app/apps/server/node_modules/better-sqlite3');
-const out = '/data/backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.db';
-new Database('/data/outpost.db').backup(out)
-  .then(() => { console.log('backup ok:', out); process.exit(0); })
-  .catch((e) => { console.error(e); process.exit(1); });
-"
+cd /app/apps/server
+./node_modules/.bin/tsx scripts/backup-db.ts \
+  --dest=/data/backup-$(date -u +%Y%m%dT%H%M%SZ).db
 ```
+
+The source defaults to `OUTPOST_DB_PATH` (`/data/outpost.db` in `fly.toml`), so
+only `--dest` is required. Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--dest=<path>` | Required. No default — guessing one is how backups land on the ephemeral filesystem instead of `/data`. |
+| `--source=<path>` | Override `OUTPOST_DB_PATH`. |
+| `--force` | Overwrite an existing destination. Without it, an existing file is a hard error. |
+| `--allow-empty` | Accept a source with zero user tables. Without it that's an error, because "0 tables verified" is not evidence of a good backup. |
+
+What it does beyond the raw `.backup()` call:
+
+- Writes to a temp file in the destination directory and renames it into place
+  only after verification. A failed run leaves **nothing** at `--dest`, so the
+  presence of the file is itself the success signal.
+- Reopens the finished file read-only and compares row counts per table against
+  the live source. Any mismatch is a failure and exit 1, never a warning.
+- Prints the backup size and the source's `-wal` size — the `-wal` number is how
+  much data a `cp` would have silently dropped at that moment.
+- Exit 0 only on a verified backup; exit 1 on every failure, with a message
+  naming which check failed (`source-missing`, `dest-exists`,
+  `row-count-mismatch`, …).
 
 Notes:
 - Use the interactive shell, **not** `flyctl ssh console -C "..."`. The `-C`
-  form does not give you a remote shell to quote against, and a `node -e`
-  script containing spaces and nested quotes is easy to mangle silently. Two
-  steps that work beat one line that might not.
-- The timestamp is computed in JS rather than by `$(date)` for the same
-  reason — no shell interpolation to get wrong, and no ambiguity about which
-  machine (local or remote) would have expanded it.
-- `require` uses an absolute path into the app tree. `better-sqlite3` is a
-  direct dependency of `apps/server` (`package.json`), and pnpm's
-  `apps/server/node_modules/better-sqlite3` symlink into `.pnpm` is copied
-  into the image intact — the Dockerfile copies the whole tree specifically to
-  preserve that symlink farm.
+  form does not give you a remote shell to quote against, and quoting a command
+  through it is easy to mangle silently. Two steps that work beat one line that
+  might not.
+- `tsx` is invoked by absolute-ish path out of the server package's own
+  `node_modules/.bin`, which is exactly how the image starts the server
+  (`Dockerfile` `CMD`). There is no compile step in the image, and pnpm's
+  symlink farm is copied in intact so `better-sqlite3` resolves.
+- Running the script checkpoints the source WAL as a side effect (normal,
+  harmless SQLite maintenance). A second run therefore reports `source -wal:
+  0 B`. That is expected, not a sign the first backup missed something.
 - The backup file must land under `/data` (the mounted volume) — writing it
   anywhere else in the container puts it on the ephemeral machine filesystem.
+- Locally, the same script runs as
+  `pnpm --filter @outpost/server exec tsx scripts/backup-db.ts --dest=...`.
 - Pull the resulting file off the machine with `flyctl ssh sftp get`:
 
 ```sh
@@ -178,6 +199,18 @@ open):
   493/500 rows, with the truncated copy opening without error.
 - The absolute-path `require` of `better-sqlite3` from the app tree resolves
   through pnpm's symlink.
+- `scripts/backup-db.ts` itself, under `vitest`
+  (`apps/server/src/__tests__/backup-db.test.ts`): the live-writer case
+  (writer connection deliberately left open, non-empty `-wal`, all rows
+  recovered), destination-exists refusal and `--force`, missing/non-file/
+  non-SQLite/zero-table sources, missing and unwritable destination
+  directories, source-equals-destination including via symlink, and
+  row-count mismatch detection.
+
+How much the `-wal` holds depends on when SQLite last auto-checkpointed, so
+the exact 493/500 split is a snapshot of one run, not a constant — a run where
+the WAL happens to be checkpointed will let `cp` off the hook. That is the
+trap, not a reason to trust `cp`.
 
 **Not tested — reviewed against source only:**
 
@@ -193,9 +226,14 @@ Treat the second list as reviewed-but-unrun until a real pass confirms it.
 
 ## Open work
 
-The option-(a) snippet should become a checked-in script
-(`apps/server/scripts/backup-db.ts`, alongside the existing
-`refresh-race-test.ts`) so the backup path is a tested code path rather than a
-block of JSON-encoded JavaScript pasted into a remote shell. Not done yet —
-doing it properly means a test, and the restore half needs a live deployment
-to validate against.
+The backup half is done: option (a) is now `apps/server/scripts/backup-db.ts`
+with tests, rather than JavaScript pasted into a remote shell.
+
+Still open:
+
+- The script has never been run **on a Fly machine** — only locally and in
+  CI-style tests. The image path, the `/data` mount, and the `flyctl ssh`
+  round trip are reviewed-against-source, not exercised.
+- The restore half has no script and no test; it needs a live deployment to
+  validate against.
+- Nothing schedules backups. This is a command an operator runs, not a cron.

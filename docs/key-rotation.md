@@ -1,16 +1,15 @@
 # Rotating `OUTPOST_MASTER_KEY`
 
-**There is no rotation tooling in the repo today.** This document is a
-procedure to follow by hand (with one piece of code you'd have to write
-first), not a script you can run. The tooling gap below is open work.
+Rotation tooling exists: `apps/server/src/credentials/rotate.ts`
+(`rotateMasterKey`) with a thin CLI wrapper at
+`apps/server/scripts/rotate-master-key.ts`. It re-encrypts every stored
+credential from an old key to a new one in a single transaction, verifying
+each re-encrypted value before anything is committed.
 
-`apps/server/src/credentials/crypto.ts` says plainly in its own header
-comment that key rotation is out of scope and that changing the key
-invalidates all existing ciphertext, with intentionally no re-encrypt
-migration (`crypto.ts:12-13`). `docs/deploy-fly.md` says the same: the key has
-no rotation or recovery path. Read this whole doc before touching
-`OUTPOST_MASTER_KEY` on a live deployment — a partial rotation can leave
-credentials unreadable.
+`docs/deploy-fly.md` still says the key has no rotation path — that caveat is
+now out of date for rotation (it remains true for *recovery*: a lost key is
+still unrecoverable). Read this whole doc before touching
+`OUTPOST_MASTER_KEY` on a live deployment.
 
 ## Why rotation is possible at all
 
@@ -20,21 +19,20 @@ public key it was sealed to, not who sealed it. Re-encrypting under a new key
 means holding **both** keypairs at once — decrypt each secret with the old
 seed's keypair, then re-seal it to the new seed's public key.
 
-`crypto.ts` as written cannot do this: it reads exactly one env var
-(`OUTPOST_MASTER_KEY`) and caches exactly one derived keypair
-(`cachedKeyPair`). The only way to swap keys today is `_resetKeyCache()`,
-which is explicitly marked **test-only** — do not use it in a rotation path,
-since it only lets you switch which single key is active, not hold two at
-once. Rotation needs dual-key logic that doesn't exist in the codebase yet.
+`crypto.ts` now exposes explicit-keypair primitives for exactly this:
+`deriveKeyPair(base64Key, label)`, `sealWith(plaintext, keyPair)` and
+`openWith(ciphertext, keyPair)`. The env-backed `encryptSecret` /
+`decryptSecret` are thin wrappers over them and still cache one ambient
+keypair. `_resetKeyCache()` remains **test-only** — it swaps which single key
+is active and must never be used in a rotation path.
 
-## Where that logic must live
+## Where that logic lives
 
 CLAUDE.md's architecture boundary: only `apps/server/src/credentials/` may
-read or write credential material. The recommended design — **not existing
-code** — is a future `apps/server/src/credentials/rotate.ts` holding the
-dual-key derive/decrypt/re-seal logic, with a thin script wrapper around it,
-rather than a standalone script that reimplements key handling outside that
-directory.
+read or write credential material. `apps/server/src/credentials/rotate.ts`
+holds all dual-key derive/decrypt/re-seal/verify logic;
+`apps/server/scripts/rotate-master-key.ts` only reads env vars, calls
+`rotateMasterKey`, and prints counts.
 
 ## What's encrypted
 
@@ -56,22 +54,54 @@ The ordering below is load-bearing — do not reorder these steps.
 
 2. **Stop the server.** `flyctl machine stop <machine-id> --app
    <your-server-app-name>`. Rotation must run **offline**. A concurrent
-   `captureFromSandbox` write (`apps/server/src/credentials/service.ts:183`)
+   `captureFromSandbox` write (`apps/server/src/credentials/service.ts:165`)
    could seal a row under the old key after that row was already migrated to
    the new one, corrupting it.
 
 3. **Generate the new key.** `openssl rand -base64 32`. Keep the old key
    around until step 6 passes — do not discard it early.
 
-4. **Re-seal every `accounts` row, in a single transaction.** For each row,
-   decrypt `encrypted_key` / `encrypted_credentials` (whichever is non-null)
-   with the old keypair, re-seal with the new keypair's public key, write the
-   result back. Skip null columns. This must be one transaction: a partial
-   run leaves the table in a mixed state — some rows sealed to the old key,
-   some to the new — and nothing in the codebase today can read a mixed
-   table, because `crypto.ts` only ever holds one active key at a time. That
-   mixed state is exactly why step 1 (backup) exists: it's your way back out
-   if this step fails partway.
+4. **Re-seal every `accounts` row.** Run the rotation tool against the
+   database file, with both keys passed via env vars (never argv — argv is
+   visible to other processes through `ps`):
+
+   ```
+    OUTPOST_MASTER_KEY_OLD='<old key>' \
+    OUTPOST_MASTER_KEY_NEW='<new key>' \
+    OUTPOST_DB_PATH=/data/outpost.db \
+      pnpm --filter @outpost/server exec tsx scripts/rotate-master-key.ts
+   ```
+
+   **Note the leading space on each line.** Env vars keep both keys out of
+   `ps`, but typing them still writes both plaintext master keys into your
+   shell history file. A leading space suppresses that under
+   `HISTCONTROL=ignorespace` (bash) or `setopt HIST_IGNORE_SPACE` (zsh) — if
+   neither is set, the space does nothing and you must clear the entry
+   yourself afterwards (`history -d <n>`, or edit `~/.zsh_history`). Check
+   with `history | tail` before you move on; a rotation that leaks the old
+   key into a dotfile has not improved anything.
+
+   It prints `scanned N account(s), re-encrypted M value(s), skipped K null
+   column(s)`. What it guarantees:
+
+   - All writes happen in one transaction. Decrypt, re-seal and verify all
+     run *before* that transaction opens, so a crypto failure modifies zero
+     rows and an in-transaction failure rolls every row back. The mixed state
+     (some rows old key, some new) is not reachable.
+   - Every re-encrypted value is decrypted again under the **new** key and
+     compared to the original plaintext before commit; a mismatch aborts.
+   - A row that will not decrypt under the old key aborts the whole run
+     rather than being skipped. The error names the account `label` only —
+     never ciphertext, plaintext, or key material.
+   - Null columns are skipped and counted; zero accounts is a valid no-op.
+   - Old key == new key is **refused**, not treated as a no-op.
+   - Each write is a compare-and-swap against the ciphertext that was read,
+     so a concurrent writer aborts the rotation instead of being clobbered.
+     That is a safety net, not a substitute for step 2 — with the server
+     running, rotation will simply fail.
+
+   Step 1 (backup) still exists for the case where the DB file itself is
+   damaged, not for partial rotation.
 
 5. **Roll the secret and start the machine.**
    `flyctl secrets set --app <your-server-app-name>
@@ -116,7 +146,8 @@ the master key. Don't confuse the two.
 ## Related docs
 
 - `docs/deploy-fly.md` sets `OUTPOST_MASTER_KEY` as a required secret at
-  first deploy and repeats the "no rotation path" caveat.
+  first deploy and repeats the "no rotation path" caveat — superseded by this
+  doc for rotation; still accurate for key *loss*.
 - `docs/env-reference.md` documents the same var, its format, and how boot
   validates it.
 - `docs/backup-restore.md` — required reading before step 1 above.
