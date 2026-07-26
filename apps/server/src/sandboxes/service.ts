@@ -12,6 +12,7 @@ import {
   type SandboxRow,
 } from './sandboxes.repo.js';
 import { deletePortsForSandbox } from '../proxy/ports.repo.js';
+import { resolveSandboxResources, type LimitsLogger } from './limits.js';
 
 type SandboxEventKind =
   | 'sandbox.creating'
@@ -73,9 +74,14 @@ export interface SandboxServiceDeps {
    * don't exercise accounts can omit it.
    */
   credentialsService?: CredentialsPort;
+  /**
+   * Deployment-wide default resources. Omitted in production so they resolve
+   * from env (see `./limits.js`); injected by tests that assert on exact values.
+   */
+  defaultResources?: SandboxResources;
+  /** Receives warnings about invalid resource-limit env values. */
+  limitsLogger?: LimitsLogger;
 }
-
-const DEFAULT_RESOURCES: SandboxResources = { cpus: 2, memoryMb: 2048, diskGb: 10 };
 
 export interface SandboxPublic {
   id: string;
@@ -109,6 +115,11 @@ export interface CreateSandboxInput {
 export function createSandboxService(deps: SandboxServiceDeps) {
   const { db, provider, config, onTeardown, credentialsService } = deps;
 
+  // Resolved once at construction: env is fixed for the process lifetime, and a
+  // single resolution means invalid values warn once rather than per create().
+  const defaultResources: SandboxResources =
+    deps.defaultResources ?? resolveSandboxResources(process.env, deps.limitsLogger);
+
   /** Best-effort subscription capture; swallows everything (never blocks teardown). */
   async function captureCredentials(row: SandboxRow): Promise<void> {
     if (!credentialsService || !row.accountId) return;
@@ -125,7 +136,8 @@ export function createSandboxService(deps: SandboxServiceDeps) {
 
   async function create(input: CreateSandboxInput): Promise<SandboxPublic> {
     const { name, resources: partialResources, accountId } = input;
-    const resources: SandboxResources = { ...DEFAULT_RESOURCES, ...partialResources };
+    // Per-sandbox input still wins over the deployment-wide defaults.
+    const resources: SandboxResources = { ...defaultResources, ...partialResources };
 
     // Duplicate name check
     const existing = findSandboxByName(db, name);

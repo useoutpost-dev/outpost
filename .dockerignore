@@ -1,0 +1,18 @@
+# Build context is the repo root (apps/server/Dockerfile). Keep host-only and
+# regenerated artifacts out so the image is reproducible and the context small.
+.git
+.github
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+**/coverage
+*.db
+*.db-shm
+*.db-wal
+.env
+**/.env
+.claude
+.obsidian
+apps/server/scripts/.race-output

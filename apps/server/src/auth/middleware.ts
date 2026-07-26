@@ -83,13 +83,26 @@ export function tokenFromRequest(req: FastifyRequest): string | undefined {
   return cookies?.[SESSION_COOKIE_NAME];
 }
 
+export interface AuthGateOptions {
+  /**
+   * Extra public-path predicate, supplied ONLY by the static/SPA layer so an
+   * unauthenticated visitor can load the login page. It must stay narrow (see
+   * `static/serve.ts: isPublicStaticRequest`) — it is not a general escape hatch
+   * and must never be used to widen access to API routes.
+   */
+  isPublic?: (req: FastifyRequest) => boolean;
+}
+
 /**
  * Register the global onRequest gate. Every route requires a valid, allowlisted
  * session except the explicit PUBLIC_PATHS. Attaches the login to the request.
  */
-export function registerAuthGate(app: FastifyInstance, db: Db): void {
+export function registerAuthGate(app: FastifyInstance, db: Db, opts: AuthGateOptions = {}): void {
   app.addHook('onRequest', async (req) => {
     if (PUBLIC_PATHS.has(req.url.split('?')[0] ?? req.url)) {
+      return;
+    }
+    if (opts.isPublic?.(req)) {
       return;
     }
     const user = authorizeToken(db, tokenFromRequest(req));

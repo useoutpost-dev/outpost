@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { OutpostError } from '@outpost/shared-api';
 import type { Db } from '../db/client.js';
 import { normalize } from './normalize.js';
 import { insertUsageRows } from './usage.repo.js';
@@ -62,7 +63,7 @@ export function registerCollectorRoutes(
         // Server-side failure (e.g. DB write). Log the error object only — never
         // the request body or the token — and return an opaque 500.
         req.log.error(err, 'metrics collector failed');
-        return reply.status(500).send({ error: 'internal error' });
+        throw new OutpostError('INTERNAL', 500, 'internal error', { cause: err });
       }
     },
   );

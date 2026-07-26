@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../index.js';
 import { createSession } from '../../auth/auth.repo.js';
@@ -38,7 +39,7 @@ function makeApp() {
 describe('onboarding routes', () => {
   it('GET /onboarding with no prior state returns step 1, completed false', async () => {
     const { app, cookie } = makeApp();
-    const res = await app.inject({ method: 'GET', url: '/onboarding', headers: { cookie } });
+    const res = await app.inject({ method: 'GET', url: '/api/onboarding', headers: { cookie } });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ step: 1, completed: false });
   });
@@ -47,33 +48,33 @@ describe('onboarding routes', () => {
     const { app, cookie } = makeApp();
     const put = await app.inject({
       method: 'PUT',
-      url: '/onboarding',
+      url: '/api/onboarding',
       headers: { cookie },
       payload: { step: 3 },
     });
     expect(put.statusCode).toBe(200);
     expect(put.json()).toEqual({ step: 3 });
 
-    const get = await app.inject({ method: 'GET', url: '/onboarding', headers: { cookie } });
+    const get = await app.inject({ method: 'GET', url: '/api/onboarding', headers: { cookie } });
     expect(get.json()).toEqual({ step: 3, completed: false });
   });
 
   it('POST /onboarding/skip completes onboarding, reflected in a subsequent GET', async () => {
     const { app, cookie } = makeApp();
-    const skip = await app.inject({ method: 'POST', url: '/onboarding/skip', headers: { cookie } });
+    const skip = await app.inject({ method: 'POST', url: '/api/onboarding/skip', headers: { cookie } });
     expect(skip.statusCode).toBe(200);
     expect(skip.json()).toEqual({ completed: true });
 
-    const get = await app.inject({ method: 'GET', url: '/onboarding', headers: { cookie } });
+    const get = await app.inject({ method: 'GET', url: '/api/onboarding', headers: { cookie } });
     expect(get.json().completed).toBe(true);
   });
 
   it('POST /onboarding/replay resets to step 1, completed false', async () => {
     const { app, cookie } = makeApp();
-    await app.inject({ method: 'PUT', url: '/onboarding', headers: { cookie }, payload: { step: 4 } });
-    await app.inject({ method: 'POST', url: '/onboarding/skip', headers: { cookie } });
+    await app.inject({ method: 'PUT', url: '/api/onboarding', headers: { cookie }, payload: { step: 4 } });
+    await app.inject({ method: 'POST', url: '/api/onboarding/skip', headers: { cookie } });
 
-    const replay = await app.inject({ method: 'POST', url: '/onboarding/replay', headers: { cookie } });
+    const replay = await app.inject({ method: 'POST', url: '/api/onboarding/replay', headers: { cookie } });
     expect(replay.statusCode).toBe(200);
     expect(replay.json()).toEqual({ step: 1, completed: false });
   });
@@ -82,22 +83,31 @@ describe('onboarding routes', () => {
     const { app, cookie } = makeApp();
     const res = await app.inject({
       method: 'PUT',
-      url: '/onboarding',
+      url: '/api/onboarding',
       headers: { cookie },
       payload: { step: 99 },
     });
     expect(res.statusCode).toBe(400);
   });
 
+  it('GET returns a generic OutpostError body on an unexpected DB failure', async () => {
+    const { app, db, cookie } = makeApp();
+    db.run(sql`DROP TABLE user_state`);
+
+    const res = await app.inject({ method: 'GET', url: '/api/onboarding', headers: { cookie } });
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: { code: 'INTERNAL', message: 'internal error' } });
+  });
+
   it('all routes require a session cookie (401 without)', async () => {
     const { app } = makeApp();
-    const get = await app.inject({ method: 'GET', url: '/onboarding' });
+    const get = await app.inject({ method: 'GET', url: '/api/onboarding' });
     expect(get.statusCode).toBe(401);
-    const put = await app.inject({ method: 'PUT', url: '/onboarding', payload: { step: 2 } });
+    const put = await app.inject({ method: 'PUT', url: '/api/onboarding', payload: { step: 2 } });
     expect(put.statusCode).toBe(401);
-    const skip = await app.inject({ method: 'POST', url: '/onboarding/skip' });
+    const skip = await app.inject({ method: 'POST', url: '/api/onboarding/skip' });
     expect(skip.statusCode).toBe(401);
-    const replay = await app.inject({ method: 'POST', url: '/onboarding/replay' });
+    const replay = await app.inject({ method: 'POST', url: '/api/onboarding/replay' });
     expect(replay.statusCode).toBe(401);
   });
 });

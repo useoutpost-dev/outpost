@@ -40,14 +40,14 @@ describe('settings routes', () => {
 
   it('GET /settings with a valid session returns the allowlist', async () => {
     const { app, cookie } = makeApp();
-    const res = await app.inject({ method: 'GET', url: '/settings', headers: { cookie } });
+    const res = await app.inject({ method: 'GET', url: '/api/settings', headers: { cookie } });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ allowlist: [123, 456] });
   });
 
   it('GET /settings without a session cookie returns 401', async () => {
     const { app } = makeApp();
-    const res = await app.inject({ method: 'GET', url: '/settings' });
+    const res = await app.inject({ method: 'GET', url: '/api/settings' });
     expect(res.statusCode).toBe(401);
   });
 });

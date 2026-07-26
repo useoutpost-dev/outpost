@@ -2,6 +2,12 @@ import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { OutpostError } from '@outpost/shared-api';
 import type { SandboxService } from './service.js';
+import {
+  FixedWindowLimiter,
+  SANDBOX_CREATE_RATE_LIMIT,
+  identityKey,
+  rateLimitHook,
+} from '../rate-limit/limiter.js';
 
 const nameSchema = z
   .string()
@@ -33,11 +39,20 @@ function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
 
 export function registerSandboxRoutes(
   app: FastifyInstance,
-  deps: { service: SandboxService },
+  deps: { service: SandboxService; createLimiter?: FixedWindowLimiter },
 ): void {
   const { service } = deps;
 
-  app.post('/api/sandboxes', async (req, reply) => {
+  // Creation provisions a real Fly machine (real money), so it is the one
+  // authenticated route worth capping. Keyed by session identity, not IP.
+  const createLimiter = deps.createLimiter ?? new FixedWindowLimiter(SANDBOX_CREATE_RATE_LIMIT);
+  const createRateLimit = rateLimitHook(
+    createLimiter,
+    identityKey,
+    'too many sandbox creations; try again shortly',
+  );
+
+  app.post('/api/sandboxes', { onRequest: createRateLimit }, async (req, reply) => {
     const input = parseBody(createBodySchema, req.body);
     const sandbox = await service.create(input);
     return reply.status(201).send(sandbox);

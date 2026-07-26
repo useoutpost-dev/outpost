@@ -30,6 +30,27 @@ const MAX_MISSED_PONGS = 2;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 8_000;
 
+/**
+ * Per-client outbound buffer ceiling before the client is considered too slow
+ * and dropped (finding: fan-out had no backpressure — `send()` only throws
+ * synchronously, so a stalled reader accumulates unbounded `bufferedAmount`).
+ *
+ * Sized at 2x RING_MAX_BYTES (4MB). Rationale: terminal output is far higher
+ * volume than proxy traffic (a build log or `yes` loop emits MB/s), so the 1MB
+ * ceiling the preview proxy uses would drop clients on a normal burst over a
+ * slow link. Conversely, once a client is a full scrollback ring behind, the
+ * bytes still queued for it are already older than everything it would get from
+ * a fresh reattach — buffering more has no value. 4MB bounds worst-case memory
+ * at (clients x 4MB) and is reached only by a client that has genuinely stopped
+ * reading. Dropped clients get close code 1013 (Try Again Later); the browser
+ * reconnects and replays scrollback from the ring, so the user sees a blip, not
+ * a lost session.
+ */
+const MAX_CLIENT_BUFFERED_BYTES = 4 * 1024 * 1024;
+
+/** WS close code 1013 = Try Again Later. Matches the preview proxy's choice. */
+const CLOSE_BACKPRESSURE = 1013;
+
 /** Max time attach() waits for the upstream replay-end before replaying the
  *  (possibly empty) ring anyway, so a stalled daemon never hangs an attach. */
 const REPLAY_WAIT_MS = 5_000;
@@ -38,6 +59,9 @@ const REPLAY_WAIT_MS = 5_000;
  *  socket handed over by @fastify/websocket implement this surface. */
 export interface ClientSocket {
   readyState: number;
+  /** Bytes queued but not yet flushed to the socket. Present on every real `ws`
+   *  socket; optional so test doubles need not implement it (absent = 0). */
+  readonly bufferedAmount?: number;
   send(data: string | Buffer): void;
   on(event: 'message', cb: (data: RawData, isBinary: boolean) => void): void;
   on(event: 'close', cb: () => void): void;
@@ -52,6 +76,8 @@ export interface SessionManagerDeps {
   getTerminalToken(sandboxId: string): string | null;
   /** Structured logger (no terminal data / tokens ever passed in). */
   log?: { warn(msg: string): void; error(msg: string): void };
+  /** Override the slow-client buffer ceiling (tests use a tiny value). */
+  maxClientBufferedBytes?: number;
 }
 
 const OPEN = 1; // WebSocket.OPEN
@@ -92,18 +118,53 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
   const log = deps.log ?? { warn: () => {}, error: () => {} };
   const sessions = new Map<string, Session>();
 
-  function safeSend(sock: ClientSocket, data: string | Buffer): void {
-    if (sock.readyState !== OPEN) return;
+  const maxClientBufferedBytes = deps.maxClientBufferedBytes ?? MAX_CLIENT_BUFFERED_BYTES;
+
+  /** Detach and close a client whose outbound buffer blew past the ceiling. */
+  function dropSlowClient(session: Session | null, sock: ClientSocket): void {
+    if (session) session.clients.delete(sock);
+    log.warn('terminal: dropping slow client (outbound buffer ceiling exceeded)');
     try {
-      sock.send(data);
+      sock.close(CLOSE_BACKPRESSURE, 'client too slow');
     } catch (err) {
-      // A single bad client must never take down the fan-out loop.
-      log.warn(`terminal: client send failed: ${errMsg(err)}`);
+      log.warn(`terminal: slow-client close failed: ${errMsg(err)}`);
     }
   }
 
-  function sendControl(sock: ClientSocket, obj: Record<string, unknown>): void {
-    safeSend(sock, JSON.stringify(obj));
+  /**
+   * Send to one client. Returns false if the frame was not handed to the socket.
+   *
+   * `send()` queues asynchronously and only throws on a synchronous failure, so
+   * without this check a client that stops reading grows `bufferedAmount`
+   * without bound. Passing `session` lets an over-buffered client be removed
+   * from the fan-out set immediately instead of being retried on every frame.
+   */
+  function safeSend(
+    sock: ClientSocket,
+    data: string | Buffer,
+    session: Session | null = null,
+  ): boolean {
+    if (sock.readyState !== OPEN) return false;
+    if ((sock.bufferedAmount ?? 0) > maxClientBufferedBytes) {
+      dropSlowClient(session, sock);
+      return false;
+    }
+    try {
+      sock.send(data);
+      return true;
+    } catch (err) {
+      // A single bad client must never take down the fan-out loop.
+      log.warn(`terminal: client send failed: ${errMsg(err)}`);
+      return false;
+    }
+  }
+
+  function sendControl(
+    sock: ClientSocket,
+    obj: Record<string, unknown>,
+    session: Session | null = null,
+  ): void {
+    safeSend(sock, JSON.stringify(obj), session);
   }
 
   function pushRing(session: Session, chunk: Buffer): void {
@@ -120,10 +181,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     session.ringBytes = 0;
   }
 
-  /** Fan a daemon binary frame out to every attached client. */
+  /** Fan a daemon binary frame out to every attached client. Iterates a copy so
+   *  dropping a slow client mid-loop cannot disturb the remaining ones — one
+   *  slow tab never starves the others. */
   function fanOut(session: Session, chunk: Buffer): void {
-    for (const client of session.clients) {
-      safeSend(client, chunk);
+    for (const client of Array.from(session.clients)) {
+      safeSend(client, chunk, session);
     }
   }
 
@@ -216,8 +279,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     if (session.reconnectTimer) return;
     const delay = session.reconnectDelay;
     session.reconnectDelay = Math.min(session.reconnectDelay * 2, RECONNECT_MAX_MS);
-    for (const client of session.clients) {
-      sendControl(client, { type: 'upstream', state: 'reconnecting' });
+    for (const client of Array.from(session.clients)) {
+      sendControl(client, { type: 'upstream', state: 'reconnecting' }, session);
     }
     session.reconnectTimer = setTimeout(() => {
       session.reconnectTimer = null;
@@ -263,8 +326,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       }
       session.reconnectDelay = RECONNECT_MIN_MS;
       startKeepalive(session);
-      for (const client of session.clients) {
-        sendControl(client, { type: 'upstream', state: 'connected' });
+      for (const client of Array.from(session.clients)) {
+        sendControl(client, { type: 'upstream', state: 'connected' }, session);
       }
       // Re-send the most recent resize so the daemon's PTY matches the client
       // viewport after a reconnect (last-resize-wins).
@@ -309,7 +372,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
         const ctrl = parseControl(data.toString());
         if (!ctrl) return; // malformed: ignore
         if (ctrl.type === 'ping') {
-          sendControl(client, { type: 'pong' });
+          sendControl(client, { type: 'pong' }, session);
           return;
         }
         if (ctrl.type === 'resize') {
@@ -339,12 +402,14 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
   }
 
   /** Replay current scrollback to a single freshly-attached client, then mark
-   *  the end of replay for that client. */
-  function replayTo(session: Session, client: ClientSocket): void {
+   *  the end of replay for that client. Returns false if the client was dropped
+   *  (backpressure/closed) mid-replay, so the caller can skip fan-out join. */
+  function replayTo(session: Session, client: ClientSocket): boolean {
     for (const chunk of session.ring) {
-      safeSend(client, chunk);
+      // Not yet in session.clients: pass null so dropSlowClient only closes.
+      if (!safeSend(client, chunk, null)) return false;
     }
-    sendControl(client, { type: 'replay-end' });
+    return safeSend(client, JSON.stringify({ type: 'replay-end' }), null);
   }
 
   async function attach(sandboxId: string, client: ClientSocket): Promise<void> {
@@ -401,10 +466,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     // gets a replay-end boundary and live output as it arrives.
     await Promise.race([session.replayReady, delay(REPLAY_WAIT_MS)]);
     if (session.destroyed) return;
-    replayTo(session, client);
-    // Now join live fan-out. Frames arriving after this point are appended in
-    // order after the replayed scrollback.
-    session.clients.add(client);
+    // Only join live fan-out if the replay actually reached the client; a client
+    // already closed or over the buffer ceiling is never added to the set.
+    if (replayTo(session, client)) {
+      // Frames arriving after this point are appended in order after the
+      // replayed scrollback.
+      session.clients.add(client);
+    }
   }
 
   function destroy(sandboxId: string): void {

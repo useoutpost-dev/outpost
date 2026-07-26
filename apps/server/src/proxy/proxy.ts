@@ -11,6 +11,7 @@ import { findSandboxByName } from '../sandboxes/sandboxes.repo.js';
 import { getPort } from './ports.repo.js';
 import { DENIED_PORTS } from './routes.js';
 import { parsePreviewHost } from './host.js';
+import { FixedWindowLimiter } from '../rate-limit/limiter.js';
 import {
   PREVIEW_GRANT_COOKIE_NAME,
   type PreviewGrantStore,
@@ -25,34 +26,16 @@ const WS_UPGRADE_LIMIT = 120;
 const WS_RATE_BUCKET_LIMIT = 4096;
 const MAX_GRANT_FORM_BYTES = 4096;
 
-export class PreviewUpgradeLimiter {
-  private readonly attempts = new Map<string, { startedAt: number; count: number }>();
-
+/** Preview WS upgrade limiter. Thin alias over the shared fixed-window limiter
+ *  (`../rate-limit/limiter.js`) that pins the preview-specific defaults. */
+export class PreviewUpgradeLimiter extends FixedWindowLimiter {
   constructor(
-    private readonly limit = WS_UPGRADE_LIMIT,
-    private readonly windowMs = WS_UPGRADE_WINDOW_MS,
-    private readonly bucketLimit = WS_RATE_BUCKET_LIMIT,
-    private readonly now: () => number = Date.now,
-  ) {}
-
-  allow(key: string): boolean {
-    const now = this.now();
-    const current = this.attempts.get(key);
-    if (!current || now - current.startedAt >= this.windowMs) {
-      if (this.attempts.size >= this.bucketLimit) {
-        for (const [storedKey, value] of this.attempts) {
-          if (now - value.startedAt >= this.windowMs) this.attempts.delete(storedKey);
-        }
-        if (this.attempts.size >= this.bucketLimit) {
-          const oldest = this.attempts.keys().next().value as string | undefined;
-          if (oldest) this.attempts.delete(oldest);
-        }
-      }
-      this.attempts.set(key, { startedAt: now, count: 1 });
-      return true;
-    }
-    current.count += 1;
-    return current.count <= this.limit;
+    limit = WS_UPGRADE_LIMIT,
+    windowMs = WS_UPGRADE_WINDOW_MS,
+    bucketLimit = WS_RATE_BUCKET_LIMIT,
+    now: () => number = Date.now,
+  ) {
+    super({ limit, windowMs, bucketLimit, now });
   }
 }
 

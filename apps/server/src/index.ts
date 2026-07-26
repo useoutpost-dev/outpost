@@ -23,6 +23,8 @@ import { PreviewGrantStore } from './proxy/grants.js';
 import { registerEventRoutes } from './events/routes.js';
 import { registerOnboardingRoutes } from './onboarding/routes.js';
 import { registerSettingsRoutes } from './settings/routes.js';
+import type { FixedWindowLimiter } from './rate-limit/limiter.js';
+import { registerWebStatic, isPublicStaticRequest } from './static/serve.js';
 
 export interface BuildAppOptions {
   db: Db;
@@ -49,6 +51,34 @@ export interface BuildAppOptions {
   proxyLookup?: LookupFunction;
   /** Injectable clock-backed store for preview-grant tests. */
   previewGrants?: PreviewGrantStore;
+  /**
+   * Override the built-in rate limiters. Production leaves this unset and gets
+   * the defaults from `rate-limit/limiter.ts`; tests inject tight limits so a
+   * 429 can be provoked without thousands of requests.
+   */
+  rateLimiters?: {
+    login?: FixedWindowLimiter;
+    sandboxCreate?: FixedWindowLimiter;
+    terminalUpgrade?: FixedWindowLimiter;
+  };
+  /**
+   * Serve the built web UI from this server (single origin). Opt-in rather than
+   * default-on because `apps/web/dist` is gitignored: an implicit default would
+   * make every API test behave differently depending on whether the developer
+   * happened to have run a web build. Production boot passes `true`.
+   */
+  serveWeb?: boolean;
+  /** Override the web build directory (defaults to `apps/web/dist`). */
+  webDistPath?: string;
+  /**
+   * Trust `X-Forwarded-For`/`Fly-Client-IP` when deriving `req.ip` (used as the
+   * pre-session rate-limit key, see `rate-limit/limiter.ts: ipKey`). Off by
+   * default and only meaningful when the server sits behind a proxy that sets
+   * these headers itself (e.g. Fly's edge) — see `OUTPOST_TRUST_PROXY` in
+   * `docs/env-reference.md` for the tradeoff. Never enable this for a server
+   * reachable directly on a public port: the headers become attacker-controlled.
+   */
+  trustProxy?: boolean;
 }
 
 /**
@@ -59,6 +89,14 @@ export interface BuildAppOptions {
 export function stripUrlQuery(url: string): string {
   const q = url.indexOf('?');
   return q === -1 ? url : url.slice(0, q);
+}
+
+/**
+ * Off by default, matching the OUTPOST_INSECURE_COOKIES style: set to exactly
+ * `1` to opt in. See `BuildAppOptions.trustProxy` for what this controls.
+ */
+export function parseTrustProxy(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OUTPOST_TRUST_PROXY === '1';
 }
 
 export function buildApp(opts: BuildAppOptions) {
@@ -74,9 +112,16 @@ export function buildApp(opts: BuildAppOptions) {
     resolveTarget,
     proxyLookup,
     previewGrants: injectedPreviewGrants,
+    rateLimiters,
+    serveWeb = false,
+    webDistPath,
+    trustProxy = false,
   } = opts;
   const previewGrants = injectedPreviewGrants ?? new PreviewGrantStore();
   const app = Fastify({
+    // See BuildAppOptions.trustProxy: off by default, so req.ip is always the
+    // socket peer unless an operator opts in via OUTPOST_TRUST_PROXY.
+    trustProxy,
     logger: {
       serializers: {
         // Never log the query string; it may carry the OAuth code on /auth/callback.
@@ -130,9 +175,21 @@ export function buildApp(opts: BuildAppOptions) {
     });
   }
 
-  registerAuthGate(app, db);
-  registerAuthRoutes(app, { db, githubConfig, fetcher });
-  registerSandboxRoutes(app, { service: sandboxService });
+  // Flipped to true below only if a real web build was found. Registration is
+  // synchronous and completes before `listen()`, so the hook never observes a
+  // stale value at request time.
+  let webStaticEnabled = false;
+  registerAuthGate(app, db, {
+    // Static assets and SPA deep links must load without a session (the login
+    // page is one of them). Scoped to GET/HEAD on non-API paths only — every
+    // `/api`, `/auth`, `/health`, `/v1` path stays gated exactly as before.
+    isPublic: (req) => webStaticEnabled && isPublicStaticRequest(req.method, req.url),
+  });
+  registerAuthRoutes(app, { db, githubConfig, fetcher, loginLimiter: rateLimiters?.login });
+  registerSandboxRoutes(app, {
+    service: sandboxService,
+    createLimiter: rateLimiters?.sandboxCreate,
+  });
   registerCredentialRoutes(app, { service: credentialsService });
   registerCollectorRoutes(app, { db, collectorToken });
   registerUsageRoutes(app, { db });
@@ -147,6 +204,7 @@ export function buildApp(opts: BuildAppOptions) {
     registerTerminalRoute(scope, {
       sessionManager,
       allowedOrigin: githubConfig.baseUrl,
+      upgradeLimiter: rateLimiters?.terminalUpgrade,
       lookupSandbox: (id) => {
         const row = findSandboxById(db, id);
         if (!row) return undefined;
@@ -154,6 +212,12 @@ export function buildApp(opts: BuildAppOptions) {
       },
     });
   });
+
+  // Registered last so the SPA fallback's not-found handler can never shadow an
+  // API route. A missing build warns and leaves the API fully functional.
+  if (serveWeb) {
+    webStaticEnabled = registerWebStatic(app, webDistPath ? { webDistPath } : {});
+  }
 
   return app;
 }
@@ -253,8 +317,21 @@ if (isDirectRun) {
 
     const provider = createFlyProvider(config.fly);
 
-    // Orphan sweep must complete before routes accept traffic.
-    await reconcileOrphans({ db, provider });
+    // Orphan sweep runs before routes accept traffic, but must not be able to
+    // brick the install. A Fly outage, an expired token, or a network blip used
+    // to make the whole server refuse to boot — no login, no UI — while the
+    // orphaned machines it was trying to clean up kept billing anyway. Failing
+    // closed bought nothing, so log loudly and serve degraded: sandbox
+    // operations will surface their own typed provider errors, and the sweep
+    // retries on the next restart.
+    try {
+      await reconcileOrphans({ db, provider });
+    } catch (err) {
+      console.error(
+        'orphan reconciliation failed at boot; continuing without it. Sandbox operations may be unavailable until the provider is reachable:',
+        err instanceof Error ? err.message : err,
+      );
+    }
 
     const sessionManager = createSessionManager({
       provider,
@@ -270,6 +347,9 @@ if (isDirectRun) {
       config: config.sandbox,
       onTeardown: (id) => sessionManager.destroy(id),
       credentialsService,
+      // Resource-limit env overrides are resolved here; invalid values warn and
+      // fall back to the defaults rather than failing the boot.
+      limitsLogger: { warn: (m) => console.warn(m) },
     });
     // Fly 6PN internal DNS: <machine-id>.vm.<app>.internal (same shape the
     // terminal endpoint uses). The target address is derived ONLY from the DB
@@ -290,6 +370,8 @@ if (isDirectRun) {
       collectorToken: config.sandbox.collectorToken,
       previewDomain: config.previewDomain,
       resolveTarget,
+      serveWeb: true,
+      trustProxy: parseTrustProxy(),
     });
     // Guard against an empty or non-numeric PORT (e.g. a blank `PORT=` line in
     // .env): Number('') is 0, which makes Node bind a random ephemeral port.

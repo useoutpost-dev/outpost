@@ -19,6 +19,12 @@ import {
 } from './auth.repo.js';
 import { isAllowed } from './middleware.js';
 import {
+  FixedWindowLimiter,
+  LOGIN_RATE_LIMIT,
+  ipKey,
+  rateLimitHook,
+} from '../rate-limit/limiter.js';
+import {
   SESSION_COOKIE_NAME,
   generateSessionToken,
   sessionCookieOptions,
@@ -36,12 +42,19 @@ export interface AuthRouteOptions {
   githubConfig: GithubConfig;
   /** Injectable fetcher so tests can stub GitHub without real network. */
   fetcher?: Fetcher;
+  /** Injectable limiter (tests drive a fake clock / tighter limit). */
+  loginLimiter?: FixedWindowLimiter;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, opts: AuthRouteOptions): void {
   const { db, githubConfig, fetcher } = opts;
 
-  app.get('/auth/login', async (_req, reply) => {
+  // /auth/login is pre-session, so it is keyed by client IP. It mints OAuth
+  // state cookies and is the entry point for credential-stuffing loops.
+  const loginLimiter = opts.loginLimiter ?? new FixedWindowLimiter(LOGIN_RATE_LIMIT);
+  const loginRateLimit = rateLimitHook(loginLimiter, ipKey, 'too many login attempts');
+
+  app.get('/auth/login', { onRequest: loginRateLimit }, async (_req, reply) => {
     const state = generateState();
     reply.setCookie(STATE_COOKIE_NAME, state, cookieOptions(STATE_COOKIE_TTL_SECONDS));
     return reply.redirect(authorizeUrl(githubConfig, state));

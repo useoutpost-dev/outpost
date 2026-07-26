@@ -12,6 +12,11 @@ interface SettingsResponse {
   allowlist: number[];
 }
 
+interface SandboxSummary {
+  status: string;
+  accountId: string | null;
+}
+
 export interface SettingsProps {
   /** Return to the sandbox list — used so the replayed tour opens over a live screen. */
   onLeave: () => void;
@@ -24,6 +29,10 @@ export function Settings({ onLeave, onReplayOnboarding }: SettingsProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [replaying, setReplaying] = useState(false);
+  // Count of currently-running sandboxes per accountId — used only to flag
+  // subscription (OAuth) accounts that are shared across concurrent sandboxes,
+  // since those sandboxes share one credential file and can race on token refresh.
+  const [runningCountByAccount, setRunningCountByAccount] = useState<Record<string, number>>({});
 
   useEffect(() => {
     setLoading(true);
@@ -48,6 +57,20 @@ export function Settings({ onLeave, onReplayOnboarding }: SettingsProps) {
         setError(err instanceof Error ? err.message : String(err));
         setLoading(false);
       });
+
+    fetch('/api/sandboxes', { credentials: 'include' })
+      .then((res) => (res.ok ? (res.json() as Promise<SandboxSummary[]>) : []))
+      .then((data) => {
+        const counts: Record<string, number> = {};
+        for (const sb of data) {
+          if (sb.accountId && sb.status === 'running') {
+            counts[sb.accountId] = (counts[sb.accountId] ?? 0) + 1;
+          }
+        }
+        setRunningCountByAccount(counts);
+      })
+      // Best-effort only — the accounts list still renders without this.
+      .catch(() => {});
   }, []);
 
   async function handleReplay() {
@@ -103,18 +126,27 @@ export function Settings({ onLeave, onReplayOnboarding }: SettingsProps) {
                 {accounts.length === 0 && (
                   <p className="py-3 font-mono text-xs text-ash">No accounts yet.</p>
                 )}
-                {accounts.map((acc) => (
-                  <div
-                    key={acc.id}
-                    className="flex h-11 items-center justify-between border-b border-ash/12"
-                  >
-                    <span className="font-body text-[13px] text-bonewhite">{acc.label}</span>
-                    <span className="font-mono text-[11.5px] text-ash">
-                      {acc.kind === 'api_key' ? 'api key' : 'oauth · subscription'}
-                      {acc.hasCredentials ? '' : ' · no credentials'}
-                    </span>
-                  </div>
-                ))}
+                {accounts.map((acc) => {
+                  const runningCount = runningCountByAccount[acc.id] ?? 0;
+                  const isShared = acc.kind === 'subscription' && runningCount >= 2;
+                  return (
+                    <div key={acc.id} className="border-b border-ash/12 py-2">
+                      <div className="flex h-7 items-center justify-between">
+                        <span className="font-body text-[13px] text-bonewhite">{acc.label}</span>
+                        <span className="font-mono text-[11.5px] text-ash">
+                          {acc.kind === 'api_key' ? 'api key' : 'oauth · subscription'}
+                          {acc.hasCredentials ? '' : ' · no credentials'}
+                        </span>
+                      </div>
+                      {isShared && (
+                        <p className="font-mono text-[11px] text-rust">
+                          ! shared across {runningCount} running sandboxes — concurrent token
+                          refresh may cause auth failures
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
 

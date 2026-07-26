@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
+import { OutpostError } from '@outpost/shared-api';
 import type { PortInfo } from '@outpost/shared-api';
 import type { Db } from '../db/client.js';
 import { findSandboxById } from '../sandboxes/sandboxes.repo.js';
@@ -64,7 +65,7 @@ export function registerPortRoutes(
       return reply.status(200).send({ ports: out });
     } catch (err) {
       req.log.error(err, 'GET ports failed');
-      return reply.status(500).send({ error: 'internal error' });
+      throw new OutpostError('INTERNAL', 500, 'internal error', { cause: err });
     }
   });
 
@@ -94,7 +95,7 @@ export function registerPortRoutes(
         return reply.status(409).send({ error: 'port already registered' });
       }
       req.log.error(err, 'POST ports failed');
-      return reply.status(500).send({ error: 'internal error' });
+      throw new OutpostError('INTERNAL', 500, 'internal error', { cause: err });
     }
   });
 
@@ -122,7 +123,7 @@ export function registerPortRoutes(
       });
     } catch (err) {
       req.log.error(err, 'PATCH ports failed');
-      return reply.status(500).send({ error: 'internal error' });
+      throw new OutpostError('INTERNAL', 500, 'internal error', { cause: err });
     }
   });
 
@@ -141,7 +142,7 @@ export function registerPortRoutes(
       return reply.status(204).send();
     } catch (err) {
       req.log.error(err, 'DELETE ports failed');
-      return reply.status(500).send({ error: 'internal error' });
+      throw new OutpostError('INTERNAL', 500, 'internal error', { cause: err });
     }
   });
 

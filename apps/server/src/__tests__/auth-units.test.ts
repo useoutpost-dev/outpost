@@ -19,7 +19,7 @@ import {
   SESSION_TTL_MS,
 } from '../auth/session.js';
 import { isAllowed, parseAllowedIds } from '../auth/middleware.js';
-import { loadBootConfig, stripUrlQuery } from '../index.js';
+import { loadBootConfig, parseTrustProxy, stripUrlQuery } from '../index.js';
 
 const config = { clientId: 'id', clientSecret: 'secret', baseUrl: 'https://x.example' };
 
@@ -160,6 +160,15 @@ describe('url log serializer', () => {
 
   it('leaves a query-less path unchanged', () => {
     expect(stripUrlQuery('/auth/me')).toBe('/auth/me');
+  });
+});
+
+describe('trust proxy opt-in', () => {
+  it('defaults off, and only "1" turns it on', () => {
+    expect(parseTrustProxy({})).toBe(false);
+    expect(parseTrustProxy({ OUTPOST_TRUST_PROXY: 'true' })).toBe(false);
+    expect(parseTrustProxy({ OUTPOST_TRUST_PROXY: '0' })).toBe(false);
+    expect(parseTrustProxy({ OUTPOST_TRUST_PROXY: '1' })).toBe(true);
   });
 });
 
