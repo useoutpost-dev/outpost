@@ -87,6 +87,14 @@ Reject subagent work if any of:
   the same value, so the test passes under both the safe and the exploitable config — that
   is exactly how this survived four phases green. `Fly-Client-IP` is NOT consulted by
   Fastify; do not reintroduce that claim into docs or comments.
+- **Two id spaces.** The Outpost sandbox id (UUID, DB primary key) and the provider ref
+  (`row.providerRef`, a Fly machine id) are NOT interchangeable. Every `SandboxProvider`
+  method — `stop`, `destroy`, `exec`, `terminalEndpoint` — takes the **provider ref**.
+  The session manager passed the sandbox id to `terminalEndpoint()`, so `getMachine(<uuid>)`
+  404'd and the terminal closed 4409 ("Terminal unavailable") for every healthy sandbox in
+  prod (found + fixed Phase 9). The fake provider in `__tests__/helpers.ts` ignores its `id`
+  argument, so no test noticed for four phases. Any test covering a provider call MUST assert
+  on the id the provider actually received, not just that the call succeeded.
 - Sandbox resource limits: CPU/memory/disk defaults live in `apps/server/src/sandboxes/limits.ts`,
   overridable via `OUTPOST_SANDBOX_CPUS`/`_MEMORY_MB`/`_DISK_GB` (invalid input warns and falls
   back, never crashes boot). Defaults are conservative estimates, NOT measured under a real
