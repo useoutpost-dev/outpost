@@ -178,6 +178,7 @@ describe('rate limiting — terminal WS upgrade (per session identity)', () => {
     const sessionManager = makeSessionManager(
       provider,
       (id) => findSandboxById(db, id)?.terminalToken ?? null,
+      (id) => findSandboxById(db, id)?.providerRef ?? null,
     );
     let now = 0;
     const app = buildApp({

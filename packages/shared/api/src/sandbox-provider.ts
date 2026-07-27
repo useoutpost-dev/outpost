@@ -53,6 +53,7 @@ export interface SandboxProvider {
   get(id: string): Promise<Sandbox | null>;
   list(): Promise<Sandbox[]>;
   exec(id: string, cmd: string[]): Promise<ExecResult>;
+  /** `id` is the provider ref (e.g. Fly machine id), never the Outpost sandbox id. */
   terminalEndpoint(id: string): Promise<TerminalEndpoint>;
   mount(id: string, mount: VolumeMount): Promise<void>;
   ports(id: string): Promise<PortMapping[]>;
