@@ -74,6 +74,12 @@ export interface SessionManagerDeps {
   provider: SandboxProvider;
   /** Resolve the per-sandbox bearer token from the DB. Null → terminal unavailable. */
   getTerminalToken(sandboxId: string): string | null;
+  /**
+   * Resolve the sandbox's provider reference (the Fly machine id) from the DB.
+   * Every `SandboxProvider` method — including `terminalEndpoint` — is keyed by
+   * this ref, NOT by the Outpost sandbox id. Null → terminal unavailable.
+   */
+  getProviderRef(sandboxId: string): string | null;
   /** Structured logger (no terminal data / tokens ever passed in). */
   log?: { warn(msg: string): void; error(msg: string): void };
   /** Override the slow-client buffer ceiling (tests use a tiny value). */
@@ -114,7 +120,7 @@ export interface SessionManager {
 }
 
 export function createSessionManager(deps: SessionManagerDeps): SessionManager {
-  const { provider, getTerminalToken } = deps;
+  const { provider, getTerminalToken, getProviderRef } = deps;
   const log = deps.log ?? { warn: () => {}, error: () => {} };
   const sessions = new Map<string, Session>();
 
@@ -298,7 +304,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     if (!token) {
       throw new OutpostError('CONFLICT', 409, 'terminal unavailable');
     }
-    const endpoint = await provider.terminalEndpoint(session.sandboxId);
+    // The provider is keyed by machine id, not by the Outpost sandbox id — a
+    // running row always has one, so a null here means the row is not dialable.
+    const providerRef = getProviderRef(session.sandboxId);
+    if (!providerRef) {
+      throw new OutpostError('CONFLICT', 409, 'terminal unavailable');
+    }
+    const endpoint = await provider.terminalEndpoint(providerRef);
 
     // Reconnect replay must repopulate the ring from scratch, not append to stale
     // scrollback. Reset here so the incoming replay fully defines the buffer.

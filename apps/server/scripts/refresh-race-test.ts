@@ -530,6 +530,7 @@ async function main(): Promise<number> {
   const sessionManager = createSessionManager({
     provider,
     getTerminalToken: (id) => findSandboxById(db, id)?.terminalToken ?? null,
+    getProviderRef: (id) => findSandboxById(db, id)?.providerRef ?? null,
     log: { warn: (m) => console.warn(m), error: (m) => console.error(m) },
   });
   const sandboxService = createSandboxService({

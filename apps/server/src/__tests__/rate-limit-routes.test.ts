@@ -178,6 +178,7 @@ describe('rate limiting — terminal WS upgrade (per session identity)', () => {
     const sessionManager = makeSessionManager(
       provider,
       (id) => findSandboxById(db, id)?.terminalToken ?? null,
+      (id) => findSandboxById(db, id)?.providerRef ?? null,
     );
     let now = 0;
     const app = buildApp({
@@ -228,7 +229,7 @@ describe('rate limiting — terminal WS upgrade (per session identity)', () => {
 });
 
 describe('rate limiting — trustProxy opt-in (X-Forwarded-For)', () => {
-  function makeApp(trustProxy: boolean) {
+  function makeApp(trustProxy: boolean | number) {
     const db = makeTestDb();
     const app = buildApp({
       db,
@@ -265,7 +266,7 @@ describe('rate limiting — trustProxy opt-in (X-Forwarded-For)', () => {
   });
 
   it('keys off the forwarded client when the flag is on', async () => {
-    const app = makeApp(true);
+    const app = makeApp(1);
     const first = await app.inject({
       method: 'GET',
       url: '/auth/login',
@@ -286,6 +287,113 @@ describe('rate limiting — trustProxy opt-in (X-Forwarded-For)', () => {
       headers: { 'x-forwarded-for': '1.2.3.4' },
     });
     expect(third.statusCode).toBe(429);
+    await app.close();
+  });
+
+  // Regression coverage for the trustProxy:true -> 1 fix. These exercise the
+  // real Fly shape (`<client-supplied prefix>, <edge-appended real IP>`),
+  // which `trustProxy: true` (trust-all, take-leftmost) gets backwards: the
+  // leftmost entry is fully attacker-controlled. `trustProxy: 1` (trust one
+  // hop, take-rightmost) is what makes these pass.
+
+  it('collapses two different client-supplied XFF prefixes with the same edge-appended IP into one bucket', async () => {
+    const app = makeApp(1);
+    const first = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '9.9.9.9, 203.0.113.5' },
+    });
+    expect(first.statusCode).toBe(302);
+    // Different spoofed prefix, same real (edge-appended) client IP — must
+    // land in the same bucket as the first request.
+    const second = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '8.8.8.8, 203.0.113.5' },
+    });
+    expect(second.statusCode).toBe(429);
+    await app.close();
+  });
+
+  it('is not fooled by padding the XFF chain with extra fake hops', async () => {
+    const app = makeApp(1);
+    const first = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '9.9.9.9, 203.0.113.5' },
+    });
+    expect(first.statusCode).toBe(302);
+    const second = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '1.1.1.1, 2.2.2.2, 3.3.3.3, 203.0.113.5' },
+    });
+    expect(second.statusCode).toBe(429);
+    await app.close();
+  });
+
+  it('still gives distinct real clients distinct buckets', async () => {
+    const app = makeApp(1);
+    const first = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '9.9.9.9, 203.0.113.5' },
+    });
+    expect(first.statusCode).toBe(302);
+    // Different real (edge-appended) client IP — distinct bucket, not blocked
+    // even though the first client already used up its budget.
+    const second = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '9.9.9.9, 203.0.113.9' },
+    });
+    expect(second.statusCode).toBe(302);
+    await app.close();
+  });
+
+  it('buckets on an IPv6 edge-appended client, not the spoofed IPv4 prefix', async () => {
+    const app = makeApp(1);
+    const first = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '9.9.9.9, 2001:db8::1' },
+    });
+    expect(first.statusCode).toBe(302);
+    // Same IPv6 client, different spoofed IPv4 prefix — same bucket.
+    const second = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'x-forwarded-for': '1.1.1.1, 2001:db8::1' },
+    });
+    expect(second.statusCode).toBe(429);
+    await app.close();
+  });
+
+  // NOTE: unlike the four tests above, this one passes under the old
+  // `trustProxy: true` too — `Fly-Client-IP` was inert under both settings.
+  // It is documentation of a header three docs wrongly claimed was consulted,
+  // not regression cover for the hop-count fix. Verified 2026-07-26 by
+  // coercing buildApp back to the boolean: the four above go red, this stays
+  // green.
+  it('ignores Fly-Client-IP entirely — Fastify never reads it', async () => {
+    const app = makeApp(1);
+    // No X-Forwarded-For on either request, only Fly-Client-IP, which
+    // differs between the two. If Fastify consulted this header, the
+    // requests would land in distinct buckets and both would succeed. It
+    // doesn't, so both fall back to the (identical) socket-peer address and
+    // the second is blocked — this documents that the header is inert.
+    const first = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'fly-client-ip': '203.0.113.5' },
+    });
+    expect(first.statusCode).toBe(302);
+    const second = await app.inject({
+      method: 'GET',
+      url: '/auth/login',
+      headers: { 'fly-client-ip': '203.0.113.9' },
+    });
+    expect(second.statusCode).toBe(429);
     await app.close();
   });
 });

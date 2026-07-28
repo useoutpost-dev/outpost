@@ -56,6 +56,7 @@ beforeEach(async () => {
   manager = createSessionManager({
     provider: makeFakeProvider({ terminalUrl: () => daemon.url }),
     getTerminalToken: () => TOKEN,
+    getProviderRef: (id) => id,
     log: { warn: (m) => warnings.push(m), error: (m) => warnings.push(m) },
     // Tiny ceiling so a single frame can push a fake client over it.
     maxClientBufferedBytes: 1024,

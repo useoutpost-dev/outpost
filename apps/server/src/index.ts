@@ -71,14 +71,19 @@ export interface BuildAppOptions {
   /** Override the web build directory (defaults to `apps/web/dist`). */
   webDistPath?: string;
   /**
-   * Trust `X-Forwarded-For`/`Fly-Client-IP` when deriving `req.ip` (used as the
-   * pre-session rate-limit key, see `rate-limit/limiter.ts: ipKey`). Off by
-   * default and only meaningful when the server sits behind a proxy that sets
-   * these headers itself (e.g. Fly's edge) — see `OUTPOST_TRUST_PROXY` in
+   * Number of proxy hops to trust when deriving `req.ip` from
+   * `X-Forwarded-For` (used as the pre-session rate-limit key, see
+   * `rate-limit/limiter.ts: ipKey`). Off (`false`) by default. `1` trusts
+   * exactly the nearest hop, so `req.ip` becomes the rightmost/edge-appended
+   * XFF entry — the one a proxy like Fly's edge appends itself and a client
+   * cannot forge. A boolean `true` would mean trust-ALL-proxies, which makes
+   * proxy-addr return the LEFTMOST entry — fully attacker-controlled on a
+   * standard single-proxy deploy. Only meaningful when a real proxy fronts
+   * the app (e.g. Fly's edge) — see `OUTPOST_TRUST_PROXY` in
    * `docs/env-reference.md` for the tradeoff. Never enable this for a server
-   * reachable directly on a public port: the headers become attacker-controlled.
+   * reachable directly on a public port: the header becomes attacker-controlled.
    */
-  trustProxy?: boolean;
+  trustProxy?: boolean | number;
 }
 
 /**
@@ -93,10 +98,13 @@ export function stripUrlQuery(url: string): string {
 
 /**
  * Off by default, matching the OUTPOST_INSECURE_COOKIES style: set to exactly
- * `1` to opt in. See `BuildAppOptions.trustProxy` for what this controls.
+ * `1` to opt in. The env contract is unchanged (`OUTPOST_TRUST_PROXY=1`), but
+ * the value handed to Fastify is the number `1` (trust one hop), not `true`
+ * (trust all hops) — see `BuildAppOptions.trustProxy` for why that distinction
+ * matters.
  */
-export function parseTrustProxy(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OUTPOST_TRUST_PROXY === '1';
+export function parseTrustProxy(env: NodeJS.ProcessEnv = process.env): 1 | false {
+  return env.OUTPOST_TRUST_PROXY === '1' ? 1 : false;
 }
 
 /**
@@ -147,7 +155,12 @@ export function buildApp(opts: BuildAppOptions) {
   const previewGrants = injectedPreviewGrants ?? new PreviewGrantStore();
   const app = Fastify({
     // See BuildAppOptions.trustProxy: off by default, so req.ip is always the
-    // socket peer unless an operator opts in via OUTPOST_TRUST_PROXY.
+    // socket peer unless an operator opts in via OUTPOST_TRUST_PROXY. When on,
+    // this is a HOP COUNT (1), not a boolean — Fastify's proxy-addr trusts
+    // exactly that many proxies nearest the server and takes req.ip from the
+    // XFF entry just past them (the one Fly's edge appends itself). Passing
+    // `true` here would mean trust-all and take the leftmost entry instead,
+    // which a client can fully control by prepending fake hops to XFF.
     trustProxy,
     logger: {
       serializers: {
@@ -368,6 +381,7 @@ if (isDirectRun) {
     const sessionManager = createSessionManager({
       provider,
       getTerminalToken: (id) => findSandboxById(db, id)?.terminalToken ?? null,
+      getProviderRef: (id) => findSandboxById(db, id)?.providerRef ?? null,
       log: { warn: (m) => console.warn(m), error: (m) => console.error(m) },
     });
 

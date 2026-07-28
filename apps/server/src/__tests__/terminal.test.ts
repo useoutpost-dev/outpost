@@ -38,6 +38,8 @@ interface Rig {
   cookie: string;
   db: Db;
   sandboxId: string;
+  /** Ids the provider's terminalEndpoint() was called with, in order. */
+  endpointIds: string[];
   close(): Promise<void>;
 }
 
@@ -48,13 +50,20 @@ interface Rig {
  */
 async function makeRig(
   daemonUrl: string,
-  opts: { status?: string; terminalToken?: string | null } = {},
+  opts: { status?: string; terminalToken?: string | null; providerRef?: string | null } = {},
 ): Promise<Rig> {
   const db = makeTestDb();
-  const provider = makeFakeProvider({ terminalUrl: () => daemonUrl });
+  const endpointIds: string[] = [];
+  const provider = makeFakeProvider({
+    terminalUrl: (id) => {
+      endpointIds.push(id);
+      return daemonUrl;
+    },
+  });
   const sessionManager = makeSessionManager(
     provider,
     (id) => findSandboxById(db, id)?.terminalToken ?? null,
+    (id) => findSandboxById(db, id)?.providerRef ?? null,
   );
   const sandboxService = makeFakeSandboxService(db, provider, (id) => sessionManager.destroy(id));
   const app = buildApp({
@@ -72,7 +81,7 @@ async function makeRig(
       id: sandboxId,
       name: 'termbox',
       provider: 'fly',
-      providerRef: 'machine-1',
+      providerRef: opts.providerRef === undefined ? 'machine-1' : opts.providerRef,
       status: opts.status ?? 'running',
       terminalToken: opts.terminalToken === undefined ? TOKEN : opts.terminalToken,
     })
@@ -90,6 +99,7 @@ async function makeRig(
     cookie: `${SESSION_COOKIE_NAME}=${token}`,
     db,
     sandboxId,
+    endpointIds,
     async close() {
       sessionManager.destroyAll();
       await app.close();
@@ -381,6 +391,46 @@ describe('terminal WS — upstream reconnect repopulates buffer', () => {
 
       c.ws.close();
       c2.ws.close();
+    } finally {
+      await rig.close();
+    }
+  });
+});
+
+describe('terminal WS — provider id space', () => {
+  let daemon: FakeDaemon;
+  beforeEach(async () => {
+    daemon = await startFakeDaemon({ token: TOKEN });
+  });
+  afterEach(async () => {
+    await daemon.close();
+  });
+
+  // Regression: the session manager used to dial terminalEndpoint() with the
+  // Outpost sandbox id. Every SandboxProvider method is keyed by the PROVIDER
+  // REF, so on Fly that produced getMachine(<uuid>) → 404 → close 4409
+  // ("Terminal unavailable") for every healthy sandbox. The fake provider
+  // ignores the id, so only this assertion catches a regression.
+  it('dials terminalEndpoint with the provider ref, not the sandbox id', async () => {
+    const rig = await makeRig(daemon.url);
+    try {
+      const c = connect(rig);
+      await c.waitFor((f) => hasControl(f, 'replay-end'));
+      expect(rig.endpointIds).toEqual(['machine-1']);
+      expect(rig.endpointIds).not.toContain(rig.sandboxId);
+      c.ws.close();
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it('running sandbox with no provider ref → conflict, no daemon connection', async () => {
+    const rig = await makeRig(daemon.url, { providerRef: null });
+    try {
+      const { ws } = connect(rig);
+      const [code] = (await once(ws, 'close')) as [number, Buffer];
+      expect(code).toBe(4409);
+      expect(daemon.connectionCount()).toBe(0);
     } finally {
       await rig.close();
     }

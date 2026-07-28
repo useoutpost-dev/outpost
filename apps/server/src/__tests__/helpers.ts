@@ -155,8 +155,9 @@ export function makeStubSessionManager(): SessionManager {
 export function makeSessionManager(
   provider: SandboxProvider,
   getTerminalToken: (id: string) => string | null,
+  getProviderRef: (id: string) => string | null,
 ): SessionManager {
-  return createSessionManager({ provider, getTerminalToken });
+  return createSessionManager({ provider, getTerminalToken, getProviderRef });
 }
 
 // ---------------------------------------------------------------------------
