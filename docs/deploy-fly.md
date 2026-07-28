@@ -12,9 +12,20 @@ Outpost is **two Fly apps**:
    never `fly deploy` into it.
 
 The server app ships with `fly.toml` (repo root) and `apps/server/Dockerfile`.
-The image build is verified locally; the `flyctl deploy` path itself has **not**
-been run against a real Fly account by this repo, so treat app names, region,
-and volume sizing as things to check for your own setup.
+
+**Verified against a real Fly account on 2026-07-26** (apps `outpost-server` /
+`outpost-sandboxes`, region `iad`): `flyctl deploy` succeeds, the machine passes
+its `/health` check, migrations run at boot, the SQLite DB persists on the
+mounted `outpost_data` volume, the web UI and its SPA deep-link fallback serve
+from the same origin, and `/api/*` returns `401` when unauthenticated. A sandbox
+image built per step 4 boots on a Fly machine as `x86_64` with `dockerd` running
+as root, the terminal daemon dropped to the non-root `outpost` user, and
+Docker-in-Docker usable from that user.
+
+Still unverified: app names, region, and volume sizing are this deploy's
+choices, not defaults you should inherit — check them for your own setup. The
+full application smoke (GitHub OAuth login, sandbox create through the API,
+terminal attach, telemetry rows) has not been run end-to-end.
 
 ## Prerequisites
 
@@ -75,15 +86,57 @@ The sandbox image (`packages/sandbox-image/`) is a separate build artifact — n
 a Fly app you deploy, just a container image the server points sandbox machines
 at.
 
+**Build for `linux/amd64` explicitly.** Fly Machines are x86_64. On an Apple
+Silicon Mac a plain `docker build` produces an arm64 image that pushes and
+pulls without complaint, then fails at sandbox boot with `exec format error` —
+the failure surfaces far from its cause, so pass `--platform`:
+
 ```sh
 cd packages/sandbox-image
 docker login ghcr.io
-docker build \
+docker buildx build --platform linux/amd64 --provenance=false \
   -t ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208 \
-  -t ghcr.io/useoutpost-dev/outpost-sandbox:latest .
-docker push ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208
-docker push ghcr.io/useoutpost-dev/outpost-sandbox:latest
+  -t ghcr.io/useoutpost-dev/outpost-sandbox:latest \
+  --push .
 ```
+
+(`buildx --push` is one step; a plain `docker build --platform` followed by
+`docker push` also works. `--provenance=false` keeps buildx from wrapping the
+image in an index with an extra `unknown/unknown` attestation entry — harmless
+to Fly, but it makes the arch check below noisier to read.)
+
+**Check the arch of what you actually pushed**, not what you meant to push —
+`--platform` typos and stale local tags both fail silently otherwise:
+
+```sh
+docker manifest inspect ghcr.io/useoutpost-dev/outpost-sandbox:cc-2.1.208 \
+  | grep -E '"architecture"|"platform"' -A2
+```
+
+It must report `amd64`. If it says `arm64`, rebuild — do not deploy it.
+
+Then **make the package public**, or Fly cannot pull it. A private GHCR package
+returns `403` to Fly's anonymous pull, boot still succeeds, and every *sandbox
+create* fails afterwards — again, far from the cause. On GitHub: the package
+page → Package settings → Change visibility → Public. Verify from a shell with
+no credentials:
+
+```sh
+TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:useoutpost-dev/outpost-sandbox:pull" \
+  | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+  -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json' \
+  https://ghcr.io/v2/useoutpost-dev/outpost-sandbox/manifests/cc-2.1.208
+```
+
+(Send all three `Accept` types: a `--provenance=false` build pushes a plain
+manifest rather than an index, and asking only for the index type can fail on an
+image that is in fact public.)
+
+`200` means Fly can pull it. `403` means it is still private or was never
+pushed. To keep it private instead, you must configure registry auth on the
+machine-create call — Outpost does not currently pass registry credentials, so
+public is the supported path today.
 
 If you don't have push access to `useoutpost-dev`'s GHCR namespace, push to your
 own registry/namespace instead and use that image reference for

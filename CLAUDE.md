@@ -59,6 +59,19 @@ Reject subagent work if any of:
   Never put Tier 1/2-paid logic in core modules. See `.claude/docs/architecture.md`.
 - Credentials: identity layer is a shared mount; profile layer is per-sandbox.
   Only `src/server/credentials/` may read/write credential files.
+- Master-key rotation (Phase 9): sealed box is anonymous-sender, so re-encryption must hold
+  BOTH keypairs at once. `credentials/crypto.ts` exposes explicit-keypair primitives
+  (`deriveKeyPair`/`sealWith`/`openWith`); `encryptSecret`/`decryptSecret` are thin env-backed
+  wrappers that keep the single cached key. All dual-key logic lives in
+  `credentials/rotate.ts` — one transaction, decrypt/re-seal/verify all complete BEFORE it
+  opens, per-row compare-and-swap, identical keys refused. `_resetKeyCache()` is test-only and
+  must never appear in a rotation path. Procedure: `docs/key-rotation.md`.
+  **NOT yet exercised against a real API key end-to-end** — unit tests are not that.
+- DB backup: `scripts/backup-db.ts` uses better-sqlite3 `.backup()`. Never `cp` a live SQLite
+  file — in WAL mode that silently drops however much sits in the unmerged `-wal`, with no
+  corruption signal. How much is unpredictable: it depends entirely on when SQLite last
+  auto-checkpointed, so the loss is unbounded and invisible, not a fixed small delta.
+  Scripts take `--flag=value` only; positional args are rejected.
 - All Claude Code internals (JSONL parsing, credential paths, usage estimation) go through
   adapter modules in `packages/shared/claude-adapters/`. One adapter per undocumented surface.
 - Single-origin serving (Phase 8): `apps/server/src/static/serve.ts` serves `apps/web/dist`
